@@ -729,12 +729,22 @@ static bool patched_init_pipe_config(void *that, StandardUSB::EndpointDescriptor
 }
 
 // A completion owns the caller's closure, so the original one is kept here while ours runs.
+// A fixed pool avoids per-packet IOMalloc/IOFree when wrapping continuous extended-scan reads.
 struct DelayedCompletion {
     IOUSBHostCompletion original;
     IOMemoryDescriptor *buffer;
     IOUSBHostCompletion wrapped;    // what the USB stack is given (audit BT01)
     bool lengthWrapped;             // true when wrapRead(lengthState) requested this wrap
+    bool inUse;                     // pool slot taken; changed only under lengthLock
 };
+static constexpr unsigned kCompletionPoolSize = 32;
+static DelayedCompletion completionPool[kCompletionPoolSize] {};
+static uint32_t extAdvStamped {}, extAdvMismatch {}, extAdvFailures {}, extAdvPoolFull {};
+
+static bool crossedMilestone(uint32_t prev, uint32_t now) {
+    return (prev == 0 && now > 0) || (prev < 10 && now >= 10) ||
+           (prev < 100 && now >= 100) || (prev / 1000) != (now / 1000);
+}
 
 // Publishes a counter that changed, outside the spinlock (a registry write allocates).
 static void noteChanged(const char *key, uint32_t value, uint32_t &seen) {
@@ -746,6 +756,7 @@ static void noteChanged(const char *key, uint32_t value, uint32_t &seen) {
 
 static void rewriteCompletion(void *owner, void *parameter, IOReturn status, uint32_t bytesTransferred) {
     auto *delayed = static_cast<DelayedCompletion *>(owner);
+    const IOUSBHostCompletion original = delayed->original;
     IOMemoryDescriptor *buffer = delayed->buffer;
     // -btleadvirklist wraps every read, since one submitted before an IRK command can carry its answer, but only
     // looks at the event while one of its commands waits (BTLEAdv::irkWantsEvents, #62). Otherwise, unless the
@@ -837,6 +848,46 @@ static void rewriteCompletion(void *owner, void *parameter, IOReturn status, uin
                     noteHook("BTLEAdvLengthFailures", bumpCounter(lengthFailures));
                     abort = true;   // a duplicate that can't be rewritten can't be waited for either
                 }
+            } else if (patchScanning &&
+                       bytesTransferred >= BTLEAdv::kExtAdvMinEventLength &&
+                       bytesTransferred <= BTLEAdv::kMaxHciEventLength &&
+                       event[0] == BTLEAdv::kEvtLeMeta &&
+                       event[2] == BTLEAdv::kLeMetaExtAdvReport) {
+                // Extended scanning: Intel leaves the channel bits of Event_Type zero; stamp channel 37.
+                if (size_t(event[1]) + 2u != bytesTransferred) {
+                    const uint32_t n = bumpCounter(extAdvMismatch);
+                    if (crossedMilestone(n - 1, n))
+                        noteHook("BTLEAdvExtAdvMismatch", n);
+                } else {
+                    uint8_t full[BTLEAdv::kMaxHciEventLength] = {};
+                    lilu_os_memcpy(full, event, size);
+                    const bool readRest = bytesTransferred <= size ||
+                        buffer->readBytes(size, full + size, bytesTransferred - size) == (bytesTransferred - size);
+                    if (readRest) {
+                        size_t offsets[BTLEAdv::kMaxExtAdvReports] = {};
+                        const unsigned stamped = BTLEAdv::stampExtAdvChannel(full, bytesTransferred,
+                                                                             BTLEAdv::kDefaultAdvChannel,
+                                                                             offsets, BTLEAdv::kMaxExtAdvReports);
+                        if (stamped > 0) {
+                            bool ok = true;
+                            for (unsigned i = 0; i < stamped; ++i) {
+                                if (buffer->writeBytes(offsets[i], &full[offsets[i]], 1) != 1) {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                            if (ok) {
+                                const uint32_t n = __atomic_add_fetch(&extAdvStamped, stamped, __ATOMIC_RELAXED);
+                                if (crossedMilestone(n - stamped, n))
+                                    noteHook("BTLEAdvExtAdvChannelStamped", n);
+                            } else {
+                                const uint32_t n = bumpCounter(extAdvFailures);
+                                if (crossedMilestone(n - 1, n))
+                                    noteHook("BTLEAdvExtAdvFailures", n);
+                            }
+                        }
+                    }
+                }
             }
         }
         buffer->complete(kIODirectionInOut);
@@ -850,8 +901,9 @@ static void rewriteCompletion(void *owner, void *parameter, IOReturn status, uin
         IOSimpleLockUnlock(lengthLock);
         noteChanged("BTLEAdvLengthAborts", aborts, lengthAbortsSeen);
     }
-    const IOUSBHostCompletion original = delayed->original;
-    IOFree(delayed, sizeof(*delayed));
+    IOSimpleLockLock(lengthLock);
+    delayed->inUse = false;
+    IOSimpleLockUnlock(lengthLock);
     if (original.action)
         original.action(original.owner, parameter, status, bytesTransferred);
 }
@@ -859,7 +911,8 @@ static void rewriteCompletion(void *owner, void *parameter, IOReturn status, uin
 static IOReturn patched_pipe_io(void *that, IOMemoryDescriptor *dataBuffer, uint32_t bytesTransferred,
                                 IOUSBHostCompletion *completion, uint32_t completionTimeoutMs) {
     bool lengthWrapped = false;
-    bool wrap = false;
+    DelayedCompletion *delayed = nullptr;
+    bool poolFull = false;
     if (completion && dataBuffer && lengthLock && that == interruptPipe) {
         const uint64_t now = nowNanoseconds();
         const size_t bufferLength = dataBuffer->getLength();
@@ -867,7 +920,7 @@ static IOReturn patched_pipe_io(void *that, IOMemoryDescriptor *dataBuffer, uint
         // Only while a link waits, for a buffer that can hold the rewritten event, and at most
         // kMaxWrappedReads per round (PR #61). Entries expire after 2 s (audit BT03).
         lengthWrapped = BTLEAdv::wrapRead(lengthState, now, bufferLength);
-        wrap = lengthWrapped;
+        bool wrap = lengthWrapped;
         // -btleadvirklist: wrap every interrupt IN read so pre-submitted reads also see marker and
         // resolving-list completions; expire stuck markers after 2 s.
         bool irkExpired = false;
@@ -880,35 +933,54 @@ static IOReturn patched_pipe_io(void *that, IOMemoryDescriptor *dataBuffer, uint
             if (bufferLength >= BTLEAdv::kDataLengthEventLength)
                 wrap = true;
         }
+        // Extended scanning: every read that can hold an extended advertising report (channel stamp).
+        if (patchScanning && bufferLength >= BTLEAdv::kExtAdvMinEventLength)
+            wrap = true;
+        if (wrap) {
+            for (auto &slot : completionPool) {
+                if (!slot.inUse) {
+                    slot.inUse = true;
+                    delayed = &slot;
+                    break;
+                }
+            }
+            if (!delayed)
+                poolFull = true;
+        }
         const uint32_t expired = lengthState.expired, aborts = lengthState.aborts;
         IOSimpleLockUnlock(lengthLock);
         if (irkExpired)
             noteHook("BTLEAdvIrkMarkersExpired", bumpCounter(irkMarkersExpired));
+        if (poolFull) {
+            const uint32_t n = bumpCounter(extAdvPoolFull);
+            if (crossedMilestone(n - 1, n))
+                noteHook("BTLEAdvExtAdvPoolFull", n);
+        }
         // Their own counters: BTLEAdvLengthFailures counts copies that couldn't be sent or written back.
         noteChanged("BTLEAdvLengthExpired", expired, lengthExpiredSeen);
         noteChanged("BTLEAdvLengthAborts", aborts, lengthAbortsSeen);
     }
-    if (wrap) {
-        auto *delayed = static_cast<DelayedCompletion *>(IOMalloc(sizeof(DelayedCompletion)));
-        if (delayed) {
-            // The caller's completion is never modified: ours is a copy held in the same allocation, so
-            // a caller that reuses its structure can't send a read pointing at a freed wrapper, and a
-            // failed submit leaves the caller's structure as it was (audit BT01).
-            delayed->original = *completion;
-            delayed->buffer = dataBuffer;
-            delayed->wrapped = *completion;
-            delayed->wrapped.action = rewriteCompletion;
-            delayed->wrapped.owner = delayed;
-            delayed->lengthWrapped = lengthWrapped;
-            const IOReturn result = FunctionCast(patched_pipe_io, orig_pipe_io)(that, dataBuffer, bytesTransferred,
-                                                                                &delayed->wrapped, completionTimeoutMs);
-            // A refused submit never calls the completion, so nothing else would free this. That is the
-            // documented contract: IOUSBHostIOSource::io (which IOUSBHostPipe::io refers to) returns
-            // "kIOReturnSuccess if the completion will be called in the future, otherwise error" (audit V-2).
-            if (result != kIOReturnSuccess)
-                IOFree(delayed, sizeof(*delayed));
-            return result;
+    if (delayed) {
+        // The caller's completion is never modified: ours is a copy held in the pool slot, so a caller
+        // that reuses its structure can't send a read pointing at a freed wrapper, and a failed submit
+        // leaves the caller's structure as it was (audit BT01).
+        delayed->original = *completion;
+        delayed->buffer = dataBuffer;
+        delayed->wrapped = *completion;
+        delayed->wrapped.action = rewriteCompletion;
+        delayed->wrapped.owner = delayed;
+        delayed->lengthWrapped = lengthWrapped;
+        const IOReturn result = FunctionCast(patched_pipe_io, orig_pipe_io)(that, dataBuffer, bytesTransferred,
+                                                                            &delayed->wrapped, completionTimeoutMs);
+        // A refused submit never calls the completion, so the slot is released here. That is the
+        // documented contract: IOUSBHostIOSource::io (which IOUSBHostPipe::io refers to) returns
+        // "kIOReturnSuccess if the completion will be called in the future, otherwise error" (audit V-2).
+        if (result != kIOReturnSuccess) {
+            IOSimpleLockLock(lengthLock);
+            delayed->inUse = false;
+            IOSimpleLockUnlock(lengthLock);
         }
+        return result;
     }
     return FunctionCast(patched_pipe_io, orig_pipe_io)(that, dataBuffer, bytesTransferred, completion, completionTimeoutMs);
 }

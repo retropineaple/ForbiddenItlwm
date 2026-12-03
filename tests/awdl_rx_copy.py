@@ -24,12 +24,22 @@ static IOReturn itlRxEnqueue(void *q,ItlSkywalkPacketView *const *p,unsigned n,u
     if(!enqueueResult) enqueued=*p;
     return enqueueResult;
 }
+struct MockLLW {
+    unsigned delivered=0;
+    bool deliverDataFrame(const ItlAWDL::DataFrameView &v) {
+        assert(v.ip.lowLatency && v.ip.length>=40);
+        ++delivered;
+        return true;
+    }
+};
 struct ItlAWDLInterface:Owner {
     bool dataCopyProbeEnabled=true,nativeStarted=true;
     unsigned dataCopyAttempts=0,dataCopySuccess=0,dataDelivered=0,dataDeliverFailed=0;
     bool dataDeliverEnabled=false;
     uint8_t localFrameAddress[6]={2,0,0,0,0,1};
     Loop loop;Loop *queueWorkLoop=&loop;
+    MockLLW llw;
+    MockLLW *companionLLW=&llw;
     void observeDataFrame(const uint8_t*,size_t);
     unsigned queueNotes=0;
     void noteQueueState(const char*) { ++queueNotes; }
@@ -79,6 +89,14 @@ int main() {
     // Frames to someone else are never delivered.
     ItlAWDLInterface other;other.dataDeliverEnabled=true;const unsigned before=enqueues;
     frame[4]=2;other.observeDataFrame(frame,84);assert(enqueues==before && !other.dataCopyAttempts);frame[4]=255;
+    // Plain RFC 1042 IPv6 frames route exclusively to llw0, never awdl0.
+    uint8_t plain[76]={8};
+    memcpy(plain+4,other.localFrameAddress,6);plain[10]=2;plain[11]=1;
+    memcpy(plain+16,bssid,6);
+    size_t plainLen=0;
+    assert(ItlAWDL::buildPlainIPv6DataPayload(ip,40,plain+24,48,&plainLen)==ItlAWDL::BuildResult::Ready && plainLen==48);
+    other.observeDataFrame(plain,76);
+    assert(other.llw.delivered==1 && enqueues==before && !other.dataDelivered);
     puts("bounded real-frame RX copy/delivery/cleanup: passed (host mocks only)");
 }
 '''

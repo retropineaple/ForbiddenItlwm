@@ -256,5 +256,67 @@ int main(){
         notePrivacy(p, conn, 8);                                      // too short: ignored
         assert(p.connects[0] == 1);
     }
+    {   // LE Extended Advertising Report (0x3E, subevent 0x0D) channel stamping.
+        // Single legacy-in-extended report with zeroed Event_Type high byte (Intel standard BT 5.0).
+        uint8_t single[4 + 24 + 5] = {};
+        single[0] = 0x3e;
+        single[1] = sizeof(single) - 2;
+        single[2] = 0x0d;
+        single[3] = 1;
+        single[4] = 0x13;          // Event_Type low: legacy connectable+scannable
+        single[5] = 0x00;          // Event_Type high: RFU 0x00 on Intel
+        single[4 + 13] = uint8_t(-40); // RSSI
+        single[4 + 23] = 5;        // Data_Length
+        for (uint8_t i = 0; i < 5; ++i) single[4 + 24 + i] = uint8_t(0xa0 + i);
+        size_t offs[kMaxExtAdvReports] = {};
+        assert(stampExtAdvChannel(single, sizeof(single), kDefaultAdvChannel, offs, kMaxExtAdvReports) == 1);
+        assert(offs[0] == 5 && single[5] == 0x25 && single[4] == 0x13 && single[4 + 24] == 0xa0);
+        // Already non-zero channel (e.g. Apple/Broadcom Ch 38) is never overwritten.
+        single[5] = 0x26;
+        assert(stampExtAdvChannel(single, sizeof(single), kDefaultAdvChannel, offs, kMaxExtAdvReports) == 0);
+        assert(single[5] == 0x26);
+        // Bits 14..15 in Event_Type high byte are preserved when channel bits 8..13 are zero.
+        single[5] = 0xc0;
+        assert(stampExtAdvChannel(single, sizeof(single), kDefaultAdvChannel, offs, kMaxExtAdvReports) == 1);
+        assert(single[5] == 0xe5);
+        // Zero-length payload report (minimum 28 bytes).
+        uint8_t minEv[kExtAdvMinEventLength] = {};
+        minEv[0] = 0x3e; minEv[1] = kExtAdvMinEventLength - 2; minEv[2] = 0x0d; minEv[3] = 1;
+        minEv[4] = 0x10; minEv[5] = 0x00; minEv[4 + 23] = 0;
+        assert(stampExtAdvChannel(minEv, sizeof(minEv), kDefaultAdvChannel, offs, kMaxExtAdvReports) == 1);
+        assert(offs[0] == 5 && minEv[5] == 0x25);
+        // Multi-report packet: report 0 zeroed, report 1 already Ch 39, report 2 zeroed.
+        uint8_t multi[4 + (24 + 4) + (24 + 0) + (24 + 7)] = {};
+        multi[0] = 0x3e; multi[1] = sizeof(multi) - 2; multi[2] = 0x0d; multi[3] = 3;
+        const size_t r0 = 4, r1 = r0 + 28, r2 = r1 + 24;
+        multi[r0] = 0x13; multi[r0 + 1] = 0x00; multi[r0 + 23] = 4;
+        multi[r1] = 0x1b; multi[r1 + 1] = 0x27; multi[r1 + 23] = 0;
+        multi[r2] = 0x00; multi[r2 + 1] = 0x00; multi[r2 + 23] = 7;
+        assert(stampExtAdvChannel(multi, sizeof(multi), kDefaultAdvChannel, offs, kMaxExtAdvReports) == 2);
+        assert(offs[0] == r0 + 1 && offs[1] == r2 + 1);
+        assert(multi[r0 + 1] == 0x25 && multi[r1 + 1] == 0x27 && multi[r2 + 1] == 0x25);
+        // Malformed / fragmented / trailing / wrong-subevent packets are never mutated.
+        uint8_t bad[4 + 24 + 4 + 24] = {};
+        bad[0] = 0x3e; bad[1] = sizeof(bad) - 2; bad[2] = 0x0d; bad[3] = 2;
+        bad[4 + 1] = 0x00; bad[4 + 23] = 4;
+        bad[4 + 28 + 1] = 0x00; bad[4 + 28 + 23] = 3; // second report overflows packet -> must NOT touch report 0
+        assert(stampExtAdvChannel(bad, sizeof(bad)) == 0 && bad[5] == 0x00 && bad[4 + 29] == 0x00);
+        // Trailing byte after last report: rejected without mutation.
+        uint8_t trail[4 + 24 + 1] = {};
+        trail[0] = 0x3e; trail[1] = sizeof(trail) - 2; trail[2] = 0x0d; trail[3] = 1;
+        trail[4 + 23] = 0;
+        assert(stampExtAdvChannel(trail, sizeof(trail)) == 0 && trail[5] == 0x00);
+        // Parameter length mismatch (fragmented USB read): rejected without mutation.
+        uint8_t frag[4 + 24] = {};
+        frag[0] = 0x3e; frag[1] = 60; frag[2] = 0x0d; frag[3] = 1;
+        assert(stampExtAdvChannel(frag, sizeof(frag)) == 0 && frag[5] == 0x00);
+        // Non-ext-adv subevent (0x02 legacy adv report), zero reports, null, short: untouched.
+        minEv[5] = 0x00; minEv[2] = 0x02;
+        assert(stampExtAdvChannel(minEv, sizeof(minEv)) == 0 && minEv[5] == 0x00);
+        minEv[2] = 0x0d; minEv[3] = 0;
+        assert(stampExtAdvChannel(minEv, sizeof(minEv)) == 0 && minEv[5] == 0x00);
+        assert(stampExtAdvChannel(nullptr, 32) == 0);
+        assert(stampExtAdvChannel(minEv, kExtAdvMinEventLength - 1) == 0);
+    }
     puts("BTLEAdvFixup HCI decisions: passed (host only)");
 }

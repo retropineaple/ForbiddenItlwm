@@ -16,7 +16,7 @@ program = r'''
 #include <vector>
 static unsigned max(unsigned x, unsigned y) { return x > y ? x : y; }
 struct ItlAWDLInterface {
-    struct TransmitFrame { uint16_t length; uint16_t next; uint32_t order; uint8_t bytes[1514]; };
+    struct TransmitFrame { uint16_t length; uint16_t next; uint32_t order; uint8_t lowLatency; uint8_t bytes[1514]; };
     unsigned transmitFrameCount = 8, parkedFrameCount = 4;
     TransmitFrame transmitStore[8], parkedStore[8];   // the pass-list cases use 8 (parkedFrameCount)
     TransmitFrame *transmitFrames = transmitStore, *parkedFrames = parkedStore;
@@ -39,6 +39,7 @@ struct ItlAWDLInterface {
     void push(const uint8_t *to, uint8_t id, size_t size) {
         assert(transmitQueued < transmitFrameCount);
         auto &f = transmitFrames[(transmitHead + transmitQueued++) % transmitFrameCount];
+        f.lowLatency = 0;
         memset(f.bytes, 0, sizeof(f.bytes));
         memcpy(f.bytes, to, 6); memcpy(f.bytes + 6, localFrameAddress, 6);
         f.bytes[12] = 0x86; f.bytes[13] = 0xdd;

@@ -348,4 +348,64 @@ inline size_t rewriteEvent(DataLengthState &s, uint8_t *event, size_t length) {
     *l = DataLengthLink{};
     return kDataLengthEventLength;
 }
+
+// Apple's bluetoothd (_HCIEventHandler_ExtendedAdvertisingReport) reads the BLE advertising
+// channel from bits 8..13 of Event_Type (the high byte, reserved 0x00 in Bluetooth 5.0 Core
+// Spec Vol 4 Part E §7.7.65.13). Apple/Broadcom controllers populate 0x25/0x26/0x27 (channels
+// 37/38/39). Intel controllers send 0x00, which bluetoothd subtracts 0x50 from when packing
+// legacy PDUs (0x00 - 0x50 = 0xB0 -> (0xB & 7) + 37 = Ch 40, also setting kCBAdvDataWlanRSSI).
+// nearbyd's MAX_OF_MEAN_CHAN_FILTER only averages channels {37, 38, 39}, so Ch 40 samples
+// yield -200 dBm and proximity/Continuity Camera stays at nearby:0. Stamping 0x25 (Ch 37) into
+// zero channel bits matches Apple's wire format without altering packet length or non-zero
+// channel values.
+enum : uint8_t { kLeMetaExtAdvReport = 0x0d, kDefaultAdvChannel = 0x25 };
+enum : size_t {
+    kExtAdvReportHeaderLength = 24,
+    kExtAdvMinEventLength = 4 + kExtAdvReportHeaderLength,
+    kMaxHciEventLength = 257,
+};
+// Maximum reports that can fit in a single 257-byte HCI event: (257 - 4) / 24 = 10.
+enum : unsigned { kMaxExtAdvReports = 10 };
+
+// Validates an HCI LE Extended Advertising Report (0x3E, subevent 0x0D) and stamps `channel`
+// into bits 8..13 of Event_Type for each report whose channel bits are currently 0.
+// Never mutates a malformed, truncated, or unexpectedly framed event.
+// When `offsets` is non-null, writes the byte offset (pos + 1) of each modified byte into
+// `offsets[0..returned-1]` (at most `maxOffsets`).
+inline unsigned stampExtAdvChannel(uint8_t *event, size_t length, uint8_t channel = kDefaultAdvChannel,
+                                   size_t *offsets = nullptr, unsigned maxOffsets = 0) {
+    if (!event || length < kExtAdvMinEventLength || length > kMaxHciEventLength)
+        return 0;
+    if (event[0] != kEvtLeMeta || event[2] != kLeMetaExtAdvReport)
+        return 0;
+    if (size_t(event[1]) + 2u != length)
+        return 0;
+    const unsigned numReports = event[3];
+    if (numReports == 0 || numReports > kMaxExtAdvReports)
+        return 0;
+    size_t pos = 4;
+    for (unsigned i = 0; i < numReports; ++i) {
+        if (pos + kExtAdvReportHeaderLength > length)
+            return 0;
+        const size_t dataLen = event[pos + 23];
+        if (pos + kExtAdvReportHeaderLength + dataLen > length)
+            return 0;
+        pos += kExtAdvReportHeaderLength + dataLen;
+    }
+    if (pos != length)
+        return 0;
+    const uint8_t chBits = uint8_t(channel & 0x3fu);
+    unsigned stamped = 0;
+    pos = 4;
+    for (unsigned i = 0; i < numReports; ++i) {
+        if ((event[pos + 1] & 0x3fu) == 0) {
+            event[pos + 1] = uint8_t((event[pos + 1] & 0xc0u) | chBits);
+            if (offsets && stamped < maxOffsets)
+                offsets[stamped] = pos + 1;
+            ++stamped;
+        }
+        pos += kExtAdvReportHeaderLength + event[pos + 23];
+    }
+    return stamped;
+}
 }

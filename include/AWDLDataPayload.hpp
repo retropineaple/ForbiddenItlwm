@@ -7,7 +7,7 @@ namespace ItlAWDL {
 // frame from its current settings (IO80211 adjustAwdlSnapHeader, 26.7.2: the minimum window
 // extension, then the presence mode), so they're reported, not checked.
 struct IPv6PayloadView { const uint8_t *bytes; size_t length; uint16_t sequence;
-                         uint8_t minExtension, presence; };
+                         uint8_t minExtension, presence; bool lowLatency; };
 inline bool validIPv6Payload(const uint8_t *p, size_t n) {
     // Initial transport supports a 1500-byte IPv6 MTU and no jumbograms.
     return p && n >= 40 && n <= 1500 && (p[0] >> 4) == 6 &&
@@ -27,6 +27,18 @@ inline BuildResult buildIPv6DataPayload(const uint8_t *ip, size_t length,
     *written=16+length;
     return BuildResult::Ready;
 }
+// Plain RFC 1042 LLC/SNAP IPv6 payload (no Apple AWDL data header), used by
+// companion low-latency interfaces (llw0 / Continuity Camera).
+inline BuildResult buildPlainIPv6DataPayload(const uint8_t *ip, size_t length,
+        uint8_t *output, size_t available, size_t *written) {
+    if (!output || !written || !validIPv6Payload(ip,length)) return BuildResult::Invalid;
+    if (available < length+8) return BuildResult::NoSpace;
+    const uint8_t prefix[8] = {0xaa,0xaa,3,0,0,0,0x86,0xdd};
+    for(unsigned i=0;i<8;++i) output[i]=prefix[i];
+    for(size_t i=0;i<length;++i) output[8+i]=ip[i];
+    *written=8+length;
+    return BuildResult::Ready;
+}
 // A borrowed view, not authorization to deliver a packet. Peer validation,
 // replay handling and native buffer ownership belong to the caller.
 // Peers put one more LLC header before the AWDL prefix on some frames, most often large
@@ -40,18 +52,24 @@ inline bool hasOuterDataHeader(const uint8_t *frame, size_t length) {
 }
 inline ParseResult parseIPv6DataPayload(const uint8_t *frame, size_t length,
                                       IPv6PayloadView *output) {
-    if (!frame || !output || length<16) return ParseResult::Malformed;
+    if (!frame || !output || length<8) return ParseResult::Malformed;
     if (hasOuterDataHeader(frame,length)) {
+        // Plain RFC 1042 IPv6 (llw0 / Continuity Camera): ethertype 0x86dd directly.
+        if (frame[6]==0x86 && frame[7]==0xdd) {
+            if (!validIPv6Payload(frame+8,length-8)) return ParseResult::Malformed;
+            *output={frame+8,length-8,0,0,0,true};
+            return ParseResult::Valid;
+        }
         // A different length could mean several packets in one frame, which isn't handled.
         if (((size_t(frame[6])<<8)|frame[7])!=length-8) return ParseResult::Unsupported;
         frame+=8;length-=8;
-        if (length<16) return ParseResult::Malformed;
     }
+    if (length<16) return ParseResult::Malformed;
     const uint8_t llc[8]={0xaa,0xaa,3,0,0x17,0xf2,8,0};
     for(unsigned i=0;i<8;++i) if(frame[i]!=llc[i]) return ParseResult::NotAWDL;
     if (read16(frame+12)!=0 || frame[14]!=0x86 || frame[15]!=0xdd) return ParseResult::Unsupported;
     if (!validIPv6Payload(frame+16,length-16)) return ParseResult::Malformed;
-    *output={frame+16,length-16,read16(frame+10),frame[8],frame[9]};
+    *output={frame+16,length-16,read16(frame+10),frame[8],frame[9],false};
     return ParseResult::Valid;
 }
 }

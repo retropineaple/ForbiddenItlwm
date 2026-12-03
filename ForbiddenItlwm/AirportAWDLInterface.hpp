@@ -9,6 +9,8 @@
 #include <AWDLPeerCache.hpp>
 #include <IOKit/IOLocks.h>
 
+class ItlLLWInterface;
+
 class ItlAWDLInterface : public IO80211AWDLProtocol {
     OSDeclareDefaultStructors(ItlAWDLInterface)
 public:
@@ -36,6 +38,13 @@ public:
     bool takeUnicastMI(uint8_t *output, size_t capacity, size_t *written, uint8_t peer[6], uint64_t nowUS,
                        const uint8_t *execSlots = nullptr);
     void noteUnicastMISent();
+    // The chip's TX status for each unicast MI (APPLE80211 data-path event 0x45, IO80211AWDLPeerManager::
+    // processUnicastAfStatus): peer address at +0, acked at +6. IO80211 waits up to 3 s for it before an RTG
+    // (Continuity Camera, Sidecar) registration and fails the registration without it. Queued from the TX path
+    // and from the UMI's own failures; posted by runUnicastMIStatus on the watchdog work loop.
+    void noteUnicastMIStatus(const uint8_t peer[6], bool acked);
+    void runUnicastMIStatus();
+    bool unicastMIStatusOn() const;
     // Under the shared gate. Converts the oldest queued frame into a caller-owned buffer.
     // holdList: further peer slots (-itlawdlmultipeer) whose frames can't be taken now; theirs park, every size.
     bool popTransmit(uint8_t *, size_t, size_t *, const uint8_t *holdPayloadFor, bool holdEverySize = false,
@@ -47,6 +56,8 @@ public:
     // Frames macOS has queued that the driver hasn't taken yet.
     unsigned queuedTransmit() const { return transmitQueued + parkedQueued; }
     unsigned heldShortTransmit() const { return transmitHeldShort; }
+    bool enqueueLowLatencyTransmit(const uint8_t *bytes, size_t length);
+    bool hasCompanionLLW() const { return companionLLW != nullptr; }
     IOReturn initializeNetwork(IO80211Controller*, IOWorkLoop*, const ether_addr&);
     IOReturn receiveManagementFrame(IO80211Controller*, const uint8_t*, size_t, uint32_t, int32_t);
     void stop(IOService*) override;
@@ -89,7 +100,7 @@ public:
     IOReturn getAWDL_DFSP_CONFIG(apple80211_awdl_dfsp_config*) ITL_PROTOCOL_OVERRIDE { return unsupported("getAWDL_DFSP_CONFIG"); }
     IOReturn getAWDL_CCA(apple80211_awdl_cca*) ITL_PROTOCOL_OVERRIDE { return unsupported("getAWDL_CCA"); }
     IOReturn getAWDL_AF_SECONDARY_PAYLOAD_CAPABILITIES(apple80211_awdl_cap *) ITL_PROTOCOL_OVERRIDE;
-    IOReturn getLLW_PARAMS(apple80211_llw_params*) ITL_PROTOCOL_OVERRIDE { return unsupported("getLLW_PARAMS"); }
+    IOReturn getLLW_PARAMS(apple80211_llw_params*) ITL_PROTOCOL_OVERRIDE;
     IOReturn setSSID(apple80211_ssid_data*) ITL_PROTOCOL_OVERRIDE { return unsupported("setSSID"); }
     IOReturn setCHANNEL(apple80211_channel_data*) ITL_PROTOCOL_OVERRIDE { return unsupported("setCHANNEL"); }
     IOReturn setAWDL_SYNC_PARAMS(apple80211_awdl_sync_params *data) ITL_PROTOCOL_OVERRIDE { return storeRequested(requested_AWDL_SYNC_PARAMS, data, "AWDL_SYNC_PARAMS"); }
@@ -132,9 +143,9 @@ public:
     IOReturn setAWDL_AWDL_ADVERTISERS(awdl_peer_advert_add*) ITL_PROTOCOL_OVERRIDE;   // the parent macOS elected, +0x26
     IOReturn setAWDL_DFSP_CONFIG(apple80211_awdl_dfsp_config*) ITL_PROTOCOL_OVERRIDE { return unsupported("setAWDL_DFSP_CONFIG"); }
     IOReturn setAWDL_DFSP_UCSA_CONFIG(apple80211_awdl_dfsp_ucsa_config*) ITL_PROTOCOL_OVERRIDE { return unsupported("setAWDL_DFSP_UCSA_CONFIG"); }
-    IOReturn setCOMPANION_SKYWALK_IF_CREATE(apple80211_companion_skywalk_if_create*) ITL_PROTOCOL_OVERRIDE { return unsupported("setCOMPANION_SKYWALK_IF_CREATE"); }
+    IOReturn setCOMPANION_SKYWALK_IF_CREATE(apple80211_companion_skywalk_if_create*) ITL_PROTOCOL_OVERRIDE;
     IOReturn setAWDL_OOB_SEC_PAYLOAD_REQUEST(apple80211_awdl_af_sec_payload_request*) ITL_PROTOCOL_OVERRIDE { return unsupported("setAWDL_OOB_SEC_PAYLOAD_REQUEST"); }
-    IOReturn setLLW_PARAMS(apple80211_llw_params*) ITL_PROTOCOL_OVERRIDE { return unsupported("setLLW_PARAMS"); }
+    IOReturn setLLW_PARAMS(apple80211_llw_params*) ITL_PROTOCOL_OVERRIDE;
     IOReturn setTX_RATE(apple80211_tx_rate*) ITL_PROTOCOL_OVERRIDE { return unsupported("setTX_RATE"); }
     IOReturn setP2P_COEX_PROTECTION(apple80211_p2p_coex_protection*) ITL_PROTOCOL_OVERRIDE { return unsupported("setP2P_COEX_PROTECTION"); }
     IOReturn setPSF_DWELL(apple80211_awdl_psf_dwell_params*) ITL_PROTOCOL_OVERRIDE { return unsupported("setPSF_DWELL"); }
@@ -173,7 +184,13 @@ private:
     UInt32 acceptTransmit(IOSkywalkPacket *const *, UInt32);
     // Only under the shared gate. Each frame is a copy, so no packet waits on the radio.
     // next/order: for parked frames only, the next parked frame of the same peer and when it was parked.
-    struct TransmitFrame { uint16_t length; uint16_t next; uint32_t order; uint8_t bytes[1514]; };
+    struct TransmitFrame { uint16_t length; uint16_t next; uint32_t order; uint8_t lowLatency; uint8_t bytes[1514]; };
+    IO80211Controller *ownerController = nullptr;
+    ItlLLWInterface *companionLLW = nullptr;
+    uint8_t llwParamsStorage[0x2c] = {};
+    bool llwParamsStored = false;
+    uint32_t llwParamsSets = 0, llwCreateCalls = 0, llwDestroyCalls = 0;
+    void destroyCompanionLLW();
     // itlawdltxqueue=N, 128 to 4096: frames held while the radio can't send, such as while the
     // peer is on another channel. A full queue drops, and the sender's transport reads that as loss.
     // Set once, before the frames are allocated (about 1.5 KB each).
@@ -237,6 +254,11 @@ private:
     uint64_t umiAtUS = 0;
     unsigned umiRequests = 0, umiRejected = 0, umiReplaced = 0, umiSent = 0, umiStale = 0, umiBuildFailed = 0,
         umiOnDwell = 0;
+    struct UmiStatus { uint8_t peer[6]; bool acked; };
+    static constexpr unsigned kUmiStatusQueue = 8;
+    UmiStatus umiStatusQueue[kUmiStatusQueue] = {};
+    unsigned umiStatusHead = 0, umiStatusCount = 0;   // under configurationLock
+    unsigned umiAcked = 0, umiNotAcked = 0, umiStatusPosted = 0, umiStatusDropped = 0;
     uint32_t afTxModeValue = 0;
     ItlAWDLRequestedValue<apple80211_awdl_bssid> requestedBSSID;
     ItlAWDLRequestedValue<apple80211_awdl_sync_params> requested_AWDL_SYNC_PARAMS;

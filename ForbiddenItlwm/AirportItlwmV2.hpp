@@ -81,6 +81,7 @@ IOReturn set##REQ(OSObject *object, struct DATA_TYPE *data);
 public:
     IOReturn receiveAWDLActionFrame(mbuf_t, size_t, uint32_t, int32_t);
     void observeAWDLDataFrame(const uint8_t*, size_t);
+    void postAWDLUmiStatus();   // watchdog work loop: posts queued unicast MI statuses (event 0x45)
     IOReturn buildAWDLSyncProbe(mbuf_t*, uint64_t);
     IOReturn buildAWDLTransmit(mbuf_t*, const uint8_t *holdPayloadFor = nullptr, bool holdEverySize = false,
                                const ItlAWDL::TxPassList *pass = nullptr, const ItlAWDL::TxPassList *holdList = nullptr);

@@ -483,6 +483,7 @@ public:
     void   awdlCoexTxSend(struct iwx_softc *);
     void   awdlCoexCountryAnswer(struct iwx_softc *);
     void   awdlCoexRetarget(struct iwx_softc *);
+    bool   awdlCoexRtgTransition(struct iwx_softc *, bool share, bool safety, int want, uint8_t width, uint32_t tok);
     void   awdlSchedSpTick(struct iwx_softc *);
     int    awdlSchedSpSend(struct iwx_softc *, uint32_t durationTU);
     int    awdlSchedSpCancel(struct iwx_softc *);

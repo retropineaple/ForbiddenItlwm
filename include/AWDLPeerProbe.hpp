@@ -205,6 +205,33 @@ inline BuildResult buildDataFrameFromEthernet(const uint8_t *eth, size_t length,
     *written = 24 + payload;
     return BuildResult::Ready;
 }
+// Converts one Ethernet frame from llw0 into an FCS-free 802.11 Data frame with
+// plain RFC 1042 LLC/SNAP IPv6 framing (no Apple AWDL header) on the AWDL BSSID.
+inline BuildResult buildPlainDataFrameFromEthernet(const uint8_t *eth, size_t length, const uint8_t *own,
+                                                   uint16_t sequence, uint8_t *output, size_t available,
+                                                   size_t *written) {
+    if (!eth || !own || !output || !written || length < 14 + 40 || eth[12] != 0x86 || eth[13] != 0xdd)
+        return BuildResult::Invalid;
+    bool destination = false, sameSource = true;
+    for (unsigned i = 0; i < 6; ++i) { destination |= eth[i] != 0; sameSource &= eth[6 + i] == own[i]; }
+    if (!destination || !sameSource || (*own & 1) || !validIPv6Payload(eth + 14, length - 14))
+        return BuildResult::Invalid;
+    if (available < 24 + 8 + (length - 14)) return BuildResult::NoSpace;
+    for (unsigned i = 0; i < 24; ++i) output[i] = 0;
+    output[0] = 0x08;
+    const uint8_t bssid[6] = {0, 0x25, 0, 0xff, 0x94, 0x73};
+    for (unsigned i = 0; i < 6; ++i) {
+        output[4 + i] = eth[i];
+        output[10 + i] = own[i];
+        output[16 + i] = bssid[i];
+    }
+    write16(output + 22, uint16_t((sequence & 4095) << 4));
+    size_t payload = 0;
+    const auto result = buildPlainIPv6DataPayload(eth + 14, length - 14, output + 24, available - 24, &payload);
+    if (result != BuildResult::Ready) return result;
+    *written = 24 + payload;
+    return BuildResult::Ready;
+}
 // Modified EUI-64, which is what awdl0 uses for its own link-local address.
 inline void linkLocalFromAddress(const uint8_t *m, uint8_t *ip) {
     for (unsigned i = 0; i < 16; ++i) ip[i] = 0;

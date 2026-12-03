@@ -66,5 +66,21 @@ int main() {
         big[24+5]^=1;assert(parseIPv6DataPayload(big,1521,&wrapped)==ParseResult::Malformed);big[24+5]^=1;
         assert(!hasOuterDataHeader(big+8,1513)&&!hasOuterDataHeader(big,7)&&!hasOuterDataHeader(nullptr,20));
     }
+    {
+        // Plain RFC 1042 IPv6 framing (llw0 / Continuity Camera): aa aa 03 00 00 00 86 dd + IPv6.
+        uint8_t ipPlain[1500]={0x60}; ipPlain[4]=5; ipPlain[5]=0xb4;
+        uint8_t wire[1508]; size_t wn=0;
+        assert(buildPlainIPv6DataPayload(ipPlain,1500,wire,sizeof(wire),&wn)==BuildResult::Ready && wn==1508);
+        const uint8_t rfc1042[8]={0xaa,0xaa,3,0,0,0,0x86,0xdd};
+        assert(!memcmp(wire,rfc1042,8) && !memcmp(wire+8,ipPlain,1500));
+        IPv6PayloadView pv{};
+        assert(parseIPv6DataPayload(wire,wn,&pv)==ParseResult::Valid);
+        assert(pv.lowLatency && pv.bytes==wire+8 && pv.length==1500 && pv.sequence==0);
+        // Truncated or corrupted plain RFC 1042 IPv6 is rejected.
+        assert(parseIPv6DataPayload(wire,wn-1,&pv)==ParseResult::Malformed);
+        wire[8]^=0x10;
+        assert(parseIPv6DataPayload(wire,wn,&pv)==ParseResult::Malformed);
+        wire[8]^=0x10;
+    }
     puts("AWDL IPv6 payload codec: passed (offline only)");
 }

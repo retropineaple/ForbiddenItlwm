@@ -87,6 +87,15 @@ static bool awdlCoexAdded, awdlCoexTxStaAdded, awdlCoexInFlight, awdlCoexAddrApp
     awdlCoexPromiscUncertain,
     awdlCoexBaFilterOff, awdlCoexRemoveRequested, awdlStopping, awdlCoexLowLatency,
     awdlCoexAddrKnown, awdlCoexTx, awdlCoexTxHalted;
+// The unicast MI status hand-off (ItlIwx.cpp): counted only; its event posting isn't part of these tests.
+static unsigned awdlUmiInFlightDoneCalls;
+static void awdlUmiInFlightDone(bool) { ++awdlUmiInFlightDoneCalls; }
+// RTG share (AWDLRtgShare.hpp): the listener teardown clears it; never shared in these tests.
+static bool awdlCoexPhyShared;
+static struct {
+    bool want;
+    void reset() { want = false; }
+} awdlCoexRtgHold;
 // PR #47's same-channel window, which the listener teardown resets (merged after this harness was written).
 static struct {
     bool applied, restorePending;

@@ -74,6 +74,7 @@ struct iwx_softc {
 static bool isset(const unsigned *set, unsigned ch) { return set[ch] != 0; }
 static unsigned ieee80211_chan2ieee(ieee80211com *ic, ieee80211_channel *c) { return unsigned(c - ic->ic_channels); }
 static bool awdlSchedSecond = true, awdlCoexAdded, awdlCoexMultiActive, awdlCoexTxHalted, awdlCoexMovePending;
+static bool awdlCoexPhyShared;   // RTG share: never shared here (AWDLRtgShare.hpp)
 static bool awdlSchedSecondSwitching, awdlSchedSecondDraining, awdlSchedSpActive, awdlSchedSpAwaitStart;
 static bool awdlCoexInFlight, awdlSchedSpOff, awdlSchedFollowArmed;
 static int awdlCoexGeneration, awdlCoexPhyUncertainGen, awdlCoexStationTransitionGen, awdlSchedSpGen;
