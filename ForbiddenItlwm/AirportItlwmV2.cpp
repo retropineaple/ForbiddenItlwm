@@ -439,6 +439,9 @@ IOReturn ItlAWDLInterface::setAWDL_PEER_TRAFFIC_REGISTRATION(apple80211_awdl_pee
 // only on the delete indication. (An earlier note here said it couldn't reach IO80211 on awdl0; the 26.7.2
 // AWDL peer manager passes event 0x33 on while AWDL is on.)
 extern void itlAWDLPeerCacheChanged(uint32_t opcode, const uint8_t *mac);
+extern void itlAWDLPeerCacheKick();
+// Indication runs posted by that kick (the rest go out from the 0.4 s tick or the watchdog). ITLAWDLPeerCache "fast".
+static uint32_t itlPeerCacheFastPosts;
 IOReturn ItlAWDLInterface::setPEER_CACHE_CONTROL(apple80211_peer_cache_control *data)
 {
     if (!nativeState.accept || !peerCacheAccept) {
@@ -471,6 +474,12 @@ IOReturn ItlAWDLInterface::setPEER_CACHE_CONTROL(apple80211_peer_cache_control *
     // The stations follow macOS's cache (AWDLCacheStations.hpp), for each request it accepted.
     if (result == kIOReturnSuccess)
         itlAWDLPeerCacheChanged(opcode, raw + 8);
+    // The indication goes out right after this call returns, as a chip's does, not at the next 0.4 s tick: macOS's
+    // UMI timer checks "cached" about 60 to 150 ms after the add and drops a peer that isn't (2026-12-04 13:16:54 and
+    // 13:19:31, the indication 261 and 262 ms late: "Not sending UMI because peer ... is not cached", then the
+    // RemoteCamera registration failed with EIO and the camera ran without RealTimeGroup).
+    if (result == kIOReturnSuccess)
+        itlAWDLPeerCacheKick();
     peerCacheLastOp = opcode;
     peerCacheLastVersion = version;
     peerCacheLastPeer[0] = raw[12];
@@ -483,12 +492,12 @@ IOReturn ItlAWDLInterface::setPEER_CACHE_CONTROL(apple80211_peer_cache_control *
 // bytes are shown.
 void ItlAWDLInterface::publishPeerCache()
 {
-    char text[256];
+    char text[320];
     snprintf(text, sizeof(text), "adds %u updates %u deletes %u other %u refused %u; last op %u ver %u peer ..:%02x:%02x; "
-             "asked %u already cached %u, indications posted %u lost %u; activity rx %u tx %u%s",
+             "asked %u already cached %u, indications posted %u lost %u (fast runs %u); activity rx %u tx %u%s",
              peerCacheAdds, peerCacheUpdates, peerCacheDeletes, peerCacheOther, peerCacheRefused, peerCacheLastOp, peerCacheLastVersion,
              peerCacheLastPeer[0], peerCacheLastPeer[1], peerCache.asks, peerCache.alreadyCached, peerCache.posted,
-             peerCache.dropped, peerCache.rxGiven, peerCache.txGiven,
+             peerCache.dropped, itlPeerCacheFastPosts, peerCache.rxGiven, peerCache.txGiven,
              peerCacheAsk ? "" : " (not asking: -itlnopeercachereq)");
     setProperty("ITLAWDLPeerCache", text);
 }
@@ -520,19 +529,31 @@ extern "C" void itlPeerSetLastRxUnicast(void *peer, unsigned long long when)
     __asm__("__ZN11IO80211Peer28setLastRxUnicastLinkActivityEy");
 extern "C" void itlPeerSetLastQueuePacket(void *peer, unsigned long long when)
     __asm__("__ZN11IO80211Peer18setLastQueuePacketEy");
-void ItlAWDLInterface::runPeerCache()
+bool ItlAWDLInterface::postPeerCacheIndications(bool fast)
 {
     if (!nativeState.accept || !peerCacheAccept)
-        return;
+        return false;
     constexpr unsigned kPeerCacheControlEvent = 51;
     ItlAWDL::PeerCacheRequests::Indication in;
-    bool changed = false;
+    bool posted = false;
     while (peerCache.next(&in)) {
         uint8_t control[ItlAWDL::PeerCacheRequests::kControlBytes];
         ItlAWDL::PeerCacheRequests::control(in, control);
         reportDataPathEvents(kPeerCacheControlEvent, control, sizeof(control), false);
-        changed = true;
+        posted = true;
     }
+    if (posted && fast) {
+        ++itlPeerCacheFastPosts;
+        publishPeerCache();
+    }
+    return posted;
+}
+
+void ItlAWDLInterface::runPeerCache()
+{
+    if (!nativeState.accept || !peerCacheAccept)
+        return;
+    bool changed = postPeerCacheIndications();
     {
         ItlAWDL::DataPeer peers[ItlAWDL::PeerCacheRequests::kPeers];
         uint8_t due[ItlAWDL::PeerCacheRequests::kPeers][6];
@@ -2918,6 +2939,24 @@ void itlAWDLUmiStatusKick()
     if (itlUmiStatusTimer)
         itlUmiStatusTimer->setTimeoutUS(1);
 }
+
+// -itlpeercache: posts the indications for IO80211's cache requests just after its call returns (setPEER_CACHE_CONTROL
+// kicks it), on the watchdog work loop like runPeerCache. Without the timer (not yet created) the 0.4 s tick and the
+// watchdog still post them.
+static IOTimerEventSource *itlPeerCacheTimer;
+static void itlPeerCacheFire(OSObject *owner, IOTimerEventSource *)
+{
+    auto self = OSDynamicCast(AirportItlwm, owner);
+    if (!self || !self->fAWDLInterface)
+        return;
+    static_cast<ItlAWDLInterface *>(self->fAWDLInterface)->postPeerCacheIndications(true);
+}
+
+void itlAWDLPeerCacheKick()
+{
+    if (itlPeerCacheTimer)
+        itlPeerCacheTimer->setTimeoutUS(1);
+}
 #endif
 
 // On the watchdog work loop (its timer and watchdogAction): the TX path's queued UMI results go to the AWDL
@@ -2976,6 +3015,14 @@ void AirportItlwm::releaseAll()
     if (itlUmiStatusTimer) {
         IOTimerEventSource *timer = itlUmiStatusTimer;
         itlUmiStatusTimer = nullptr;   // no new kicks
+        timer->cancelTimeout();
+        if (fWatchdogWorkLoop)
+            fWatchdogWorkLoop->removeEventSource(timer);
+        timer->release();
+    }
+    if (itlPeerCacheTimer) {
+        IOTimerEventSource *timer = itlPeerCacheTimer;
+        itlPeerCacheTimer = nullptr;   // no new kicks
         timer->cancelTimeout();
         if (fWatchdogWorkLoop)
             fWatchdogWorkLoop->removeEventSource(timer);
@@ -3353,6 +3400,13 @@ void AirportItlwm::watchdogAction(IOTimerEventSource *timer)
         IOTimerEventSource *timer = IOTimerEventSource::timerEventSource(this, itlUmiStatusFire);
         if (timer && fWatchdogWorkLoop->addEventSource(timer) == kIOReturnSuccess)
             itlUmiStatusTimer = timer;
+        else
+            OSSafeReleaseNULL(timer);
+    }
+    if (!itlPeerCacheTimer && fWatchdogWorkLoop) {   // created once, from the watchdog
+        IOTimerEventSource *timer = IOTimerEventSource::timerEventSource(this, itlPeerCacheFire);
+        if (timer && fWatchdogWorkLoop->addEventSource(timer) == kIOReturnSuccess)
+            itlPeerCacheTimer = timer;
         else
             OSSafeReleaseNULL(timer);
     }

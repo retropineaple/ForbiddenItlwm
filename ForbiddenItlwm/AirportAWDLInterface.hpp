@@ -29,6 +29,9 @@ public:
     // -itlpeercache (AWDLPeerCache.hpp): post the chip's indications for the cache requests IO80211 sent, then ask
     // IO80211 to cache the peers AWDL data flows with. From the driver's timers, on the work loop.
     void runPeerCache();
+    // Only the indications part of runPeerCache. `fast`: from the one-shot timer setPEER_CACHE_CONTROL kicks, which
+    // counts and publishes what it posted. Returns true when one was posted.
+    bool postPeerCacheIndications(bool fast = false);
     // Under the shared gate. Completes accepted packets and reports whether work remains.
     bool serviceTransmit();
     // Under the shared gate. Prepared TLVs for a master indication frame, if any.
