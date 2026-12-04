@@ -39,7 +39,7 @@ public:
                        const uint8_t *execSlots = nullptr);
     void noteUnicastMISent();
     // The chip's TX status for each unicast MI (APPLE80211 data-path event 0x45, IO80211AWDLPeerManager::
-    // processUnicastAfStatus): peer address at +0, acked at +6. IO80211 waits up to 3 s for it before an RTG
+    // processUnicastAfStatus): peer address at +0, TX status at +6 (0 = acked). IO80211 waits up to 3 s for it before an RTG
     // (Continuity Camera, Sidecar) registration and fails the registration without it. Queued from the TX path
     // and from the UMI's own failures; posted by runUnicastMIStatus on the watchdog work loop.
     void noteUnicastMIStatus(const uint8_t peer[6], bool acked);

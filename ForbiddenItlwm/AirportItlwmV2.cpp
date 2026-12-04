@@ -846,11 +846,12 @@ void ItlAWDLInterface::runUnicastMIStatus()
     }
     IOLockUnlock(configurationLock);
     for (unsigned i = 0; i < n; ++i) {
-        // apple80211_actionFrame_status as processUnicastAfStatus reads it (26.7.2, 15.8.3): peer at +0, acked
-        // at +6. The rest stays zero.
+        // apple80211_actionFrame_status as processUnicastAfStatus reads it (26.7.2, 15.8.3): peer at +0, TX
+        // status at +6, where 0 is "acked" and anything else "DID NOT ack" (a status code, not a flag). The rest
+        // stays zero.
         uint8_t status[64] = {};
         memcpy(status, due[i].peer, 6);
-        status[6] = due[i].acked ? 1 : 0;
+        status[6] = due[i].acked ? 0 : 1;
         reportDataPathEvents(kUnicastAfStatusEvent, status, sizeof(status), false);
         ++umiStatusPosted;
     }
