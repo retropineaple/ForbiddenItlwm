@@ -13,8 +13,14 @@ int main() {
     assert(rtgSharePlan(rtg, 153));
     assert(!rtgSharePlan(rtg, 149));     // the station elsewhere: not this plan's channel
     assert(!rtgSharePlan(rtg, 0));       // not associated
-    assert(!rtgSharePlan(rtg, 6));       // a 2.4 GHz station
+    assert(!rtgSharePlan(rtg, 6));       // a station on 6: the plan doesn't name it
     cases += 5;
+    // Any band: the same plan shape with the router on 2.4 GHz channel 11, or on 36.
+    const uint8_t rtg11[16] = {11, 11, 149, 11, 11, 11, 11, 11, 11, 11, 149, 11, 11, 11, 11, 11};
+    const uint8_t rtg36[16] = {36, 36, 149, 36, 36, 36, 36, 36, 6, 36, 149, 36, 36, 36, 36, 36};
+    assert(awdlEntriesNaming(rtg11, 11) == 10 && rtgSharePlan(rtg11, 11));
+    assert(awdlEntriesNaming(rtg36, 36) == 9 && rtgSharePlan(rtg36, 36));
+    cases += 2;
     // Plans seen without an RTG must not move it: Infra Priority (6 of 16, 4 AWDL entries), Low Power / No Cached
     // Peers, Data + Infra (the station in macOS's Wi-Fi slots only), Idle.
     const uint8_t infraPriority[16] = {153, 153, 149, 0, 0, 0, 0, 153, 6, 153, 149, 153, 0, 0, 0, 153};
@@ -26,11 +32,11 @@ int main() {
     assert(awdlEntriesNaming(dataInfra, 153) == 0 && !rtgSharePlan(dataInfra, 153));
     assert(!rtgSharePlan(idle, 153));
     cases += 4;
-    // An RTG plan with the router on 36 and the threshold edge: 8 AWDL entries share, 7 don't.
-    uint8_t edge[16] = {36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 0, 0, 0, 0, 36, 36};
-    assert(awdlEntriesNaming(edge, 36) == 8 && rtgSharePlan(edge, 36));
-    edge[9] = 149;
-    assert(awdlEntriesNaming(edge, 36) == 7 && !rtgSharePlan(edge, 36));
+    // The majority edge: 7 of macOS's 12 AWDL entries share, 6 (half) don't.
+    uint8_t edge[16] = {36, 36, 36, 36, 36, 36, 36, 36, 36, 0, 0, 0, 0, 0, 36, 36};
+    assert(awdlEntriesNaming(edge, 36) == 7 && rtgSharePlan(edge, 36));
+    edge[8] = 149;
+    assert(awdlEntriesNaming(edge, 36) == 6 && !rtgSharePlan(edge, 36));
     cases += 2;
 
     // Hold: in after 300 ms of the plan, out after 3 s without it; a flip in between starts the wait again.
@@ -60,10 +66,22 @@ int main() {
     assert(!rtgShareGapOk(t, t + kRtgShareGapUS - 1));
     assert(rtgShareGapOk(t, t + kRtgShareGapUS));
     cases += 3;
-    // Widths: 20 (with and without HT) and 80 share; 40, 80+80 and 160 don't.
-    assert(rtgShareWidthMHz(0) == 20 && rtgShareWidthMHz(1) == 20 && rtgShareWidthMHz(3) == 80);
-    assert(!rtgShareWidthMHz(2) && !rtgShareWidthMHz(4) && !rtgShareWidthMHz(5));
-    cases += 2;
+    // Widths: every station width shares. 20 (with and without HT) and 40 use the primary 20 MHz; 80, 80+80 and 160
+    // the primary 80 MHz. An unknown width doesn't share.
+    assert(rtgShareWidthMHz(0) == 20 && rtgShareWidthMHz(1) == 20 && rtgShareWidthMHz(2) == 20);
+    assert(rtgShareWidthMHz(3) == 80 && rtgShareWidthMHz(4) == 80 && rtgShareWidthMHz(5) == 80);
+    assert(!rtgShareWidthMHz(6));
+    cases += 3;
+    // The primary 80 MHz block of any 5 GHz channel.
+    assert(rtgShare80BlockFirst(36) == 36 && rtgShare80BlockFirst(48) == 36 && rtgShare80BlockFirst(52) == 52);
+    assert(rtgShare80BlockFirst(64) == 52 && rtgShare80BlockFirst(100) == 100 && rtgShare80BlockFirst(112) == 100);
+    assert(rtgShare80BlockFirst(116) == 116 && rtgShare80BlockFirst(132) == 132 && rtgShare80BlockFirst(144) == 132);
+    assert(rtgShare80BlockFirst(149) == 149 && rtgShare80BlockFirst(161) == 149 && rtgShare80BlockFirst(165) == 165);
+    assert(rtgShare80BlockFirst(177) == 165);
+    assert(!rtgShare80BlockFirst(0) && !rtgShare80BlockFirst(6) && !rtgShare80BlockFirst(38) &&
+           !rtgShare80BlockFirst(68) && !rtgShare80BlockFirst(96) && !rtgShare80BlockFirst(150) &&
+           !rtgShare80BlockFirst(181));
+    cases += 6;
 
     printf("awdl_rtg_share: %u cases passed\n", cases);
     return 0;

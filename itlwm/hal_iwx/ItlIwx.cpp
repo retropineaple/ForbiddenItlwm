@@ -6872,7 +6872,8 @@ unsigned itlAWDLChannelClass()
     // The listener beside Wi-Fi: 80 MHz is advertised only while its own context really is at 80 MHz on 149
     // and no move is pending.
     if (awdlCoexMultiActive && awdlCoexOwnWidth == 80 && !awdlCoexMovePending &&
-        awdlCoex80BlockFirst(awdlFixedChannel)) {
+        (awdlCoex80BlockFirst(awdlFixedChannel) ||
+         (awdlCoexPhyShared && ItlAWDL::rtgShare80BlockFirst(awdlFixedChannel)))) {
         ++awdlCoexAdvertise80Frames;
         return 128;
     }
@@ -9033,9 +9034,25 @@ static inline bool awdlCoexNoIr(const struct ieee80211com *ic, unsigned ch)
     return true;
 }
 
+// Whether the listener may send at 80 MHz in the block starting at first with its primary on primary: the primary
+// has VHT80 and all four 20 MHz channels of the block are active, not DFS, not no-IR and not no-ad-hoc.
+static bool awdlCoex80BlockSendable(struct ieee80211com *ic, unsigned primary, unsigned first)
+{
+    if (!first || !(ic->ic_channels[primary].ic_flags & IEEE80211_CHAN_VHT80))
+        return false;
+    for (unsigned ch = first; ch <= first + 12; ch += 4) {
+        const auto &sub = ic->ic_channels[ch];
+        if (!sub.ic_freq || !isset(ic->ic_chan_active, ch) || awdlCoexNoIr(ic, ch) ||
+            (sub.ic_flags & (IEEE80211_CHAN_DFS | IEEE80211_CHAN_NOADHOC)))
+            return false;
+    }
+    return true;
+}
+
 // The one channel check for the listener's sending, used before building and again just before sending.
 // Records the reason (and clears it when the channel is fine) and publishes when what it would show changes.
-// The listener's own context at 80 MHz covers 149-161: every one of them has to stay allowed, not only the
+// The listener at 80 MHz covers a whole 80 MHz block (149-161 or 36-48 on its own context, the station's primary
+// 80 MHz block when it shares the station's binding): every channel in it has to stay allowed, not only the
 // primary, and the move has to be complete (iface129 review, 2).
 static bool awdlCoexBlockIneligible(struct ieee80211com *ic, struct ieee80211_channel *channel)
 {
@@ -9043,18 +9060,9 @@ static bool awdlCoexBlockIneligible(struct ieee80211com *ic, struct ieee80211_ch
         return true;
     if (!channel || channel != awdlCoexOwnChan || awdlCoexOwnWidth != 80)
         return false;
-    // 149-161 or 36-48, whichever block the listener's primary is in.
     const unsigned primary = ieee80211_chan2ieee(ic, channel);
-    const unsigned first = awdlCoex80BlockFirst(primary);
-    if (!first || !(ic->ic_channels[primary].ic_flags & IEEE80211_CHAN_VHT80))
-        return true;
-    for (unsigned ch = first; ch <= first + 12; ch += 4) {
-        const auto &sub = ic->ic_channels[ch];
-        if (!sub.ic_freq || !isset(ic->ic_chan_active, ch) || awdlCoexNoIr(ic, ch) ||
-            (sub.ic_flags & (IEEE80211_CHAN_DFS | IEEE80211_CHAN_NOADHOC)))
-            return true;
-    }
-    return false;
+    const unsigned first = awdlCoexPhyShared ? ItlAWDL::rtgShare80BlockFirst(primary) : awdlCoex80BlockFirst(primary);
+    return !awdlCoex80BlockSendable(ic, primary, first);
 }
 
 // -itlschedsecondtx: the visit is open for sending to the peers on the second channel now.
@@ -21797,6 +21805,19 @@ static bool awdlCoexPlanSnapshot(uint8_t (&plan)[16])
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     return before && !(before & 1) && before == itlAWDLPlanVersion;
 }
+// The shared listener's width on the station's channel (20 or 80, 0 for an unknown station width): 80 when the
+// station is at 80, 80+80 or 160 MHz and its primary 80 MHz block may be sent on, else 20 (inside a 40 MHz station
+// channel, or a block with a DFS or no-IR channel). Any band; -itlsimsta160's 160 MHz PHY counts like a real one.
+static int awdlCoexRtgWidth(struct ieee80211com *ic, unsigned station)
+{
+    const struct ieee80211_node *ni = ic->ic_bss;
+    if (!ni)
+        return 0;
+    const int width = ItlAWDL::rtgShareWidthMHz(ni->ni_chw);
+    if (width != 80)
+        return width;
+    return awdlCoex80BlockSendable(ic, station, ItlAWDL::rtgShare80BlockFirst(station)) ? 80 : 20;
+}
 // safety: set when the station's channel or width no longer matches the shared listener (go back now).
 static RtgStep awdlCoexRtgDecide(struct iwx_softc *sc, uint64_t now, bool *safety)
 {
@@ -21808,16 +21829,15 @@ static RtgStep awdlCoexRtgDecide(struct iwx_softc *sc, uint64_t now, bool *safet
     int stationWidth = 0;
     if (awdlCoexRtgShareOff || !awdlCoexMulti || awdlCoexRtgFailedGen == sc->sc_generation)
         why |= ItlAWDL::kRtgWhyOff;
-    if (!in || !in->in_phyctxt || !in->in_phyctxt->channel || ic->ic_state != IEEE80211_S_RUN ||
-        IEEE80211_IS_CHAN_2GHZ(in->in_phyctxt->channel)) {
+    if (!in || !in->in_phyctxt || !in->in_phyctxt->channel || ic->ic_state != IEEE80211_S_RUN) {
         why |= ItlAWDL::kRtgWhyStation;
     } else {
         station = ieee80211_chan2ieee(ic, in->in_phyctxt->channel);
-        // -itlsimsta160 gives the station's PHY 160 MHz although net80211 says 80.
-        stationWidth = awdlSimSta160 ? 0 : ItlAWDL::rtgShareWidthMHz(ic->ic_bss->ni_chw);
+        stationWidth = awdlCoexRtgWidth(ic, station);
         if (!stationWidth)
             why |= ItlAWDL::kRtgWhyWidth;
-        if (!awdlCoexChannelUsable(ic, station))
+        // Sendable here, and a channel the advertised schedule can name (ItlAWDL::fixedScheduleChannel).
+        if (!awdlCoexChannelUsable(ic, station) || !ItlAWDL::fixedScheduleChannel(uint8_t(station)))
             why |= ItlAWDL::kRtgWhyUnusable;
     }
     uint8_t plan[16];
@@ -22032,8 +22052,7 @@ awdlCoexRetarget(struct iwx_softc *sc)
     if (rtgStep == RtgStep::Share) {
         struct iwx_node *stationNode = (struct iwx_node *)ic->ic_bss;
         want = ieee80211_chan2ieee(ic, stationNode->in_phyctxt->channel);
-        width = ItlAWDL::rtgShareWidthMHz(ic->ic_bss->ni_chw) == 80 ? IWX_PHY_VHT_CHANNEL_MODE80 :
-            IWX_PHY_VHT_CHANNEL_MODE20;
+        width = awdlCoexRtgWidth(ic, unsigned(want)) == 80 ? IWX_PHY_VHT_CHANNEL_MODE80 : IWX_PHY_VHT_CHANNEL_MODE20;
     } else if (rtgStep == RtgStep::Unshare && !want && awdlCoexRtgReturnChan) {
         want = ieee80211_chan2ieee(ic, awdlCoexRtgReturnChan);
         width = awdlCoexRtgReturnWidth;
