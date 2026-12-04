@@ -15,11 +15,15 @@
 #include <kern/thread_call.h>
 #include <mach/mach_time.h>
 #include <sys/vnode.h>
+#include <sys/proc.h>
+#include <sys/signal.h>
 #include "BTLEAdvPatches.hpp"
 #include "BTLEAdvHci.hpp"
 #include "BTLEAdvVerify.hpp"
 #include "BTLEAdvAdvLog.hpp"
 #include "BTLEAdvKcSymbol.hpp"
+#include "BTLEAdvReceiverPrivate.hpp"
+#include "BTLEAdvReceiverProfile.hpp"
 #include "BTLEAdvIrk.hpp"
 
 // Patches bluetoothd's pages as they're validated, the same way BlueToolFixup does.
@@ -168,6 +172,196 @@ static BTLEAdv::AdvLog advLog {};
 static void publishAdvLog();
 static void noteHook(const char *key, uint32_t value) {
     IORegistryEntry::getRegistryRoot()->setProperty(key, value, 32);
+}
+
+// Receiver compatibility is a separate opt-in path. It does not change HCI data.
+static bool receiverRequested {}, receiverHookReady {}, receiverHalted {};
+static IOLock *receiverInstallLock {};
+static thread_call_t receiverPublishCall {};
+struct ReceiverIdentityCounters {
+    uint64_t attempts {}, installed {}, already {}, refused {}, rolledBack {}, fatal {}, privateWrites {};
+    uint32_t lastPID {}, lastResult {};
+    bool active {};
+    const char *status {"disabled"};
+};
+static ReceiverIdentityCounters receiverCounters {};
+static mach_vm_address_t origReceiverQos {};
+static const char *receiverOSBuild {};
+static void *(*receiverGetBSD)(task_t) {};
+static vm_map_t (*receiverGetMap)(task_t) {};
+static vm_map_offset_t (*receiverMapMin)(vm_map_t) {};
+static kern_return_t (*receiverReadMap)(vm_map_t, vm_map_address_t, const void *, vm_size_t) {};
+static kern_return_t (*receiverWriteMap)(vm_map_t, const void *, vm_map_address_t, vm_size_t) {};
+static kern_return_t (*receiverProtectMap)(vm_map_t, mach_vm_address_t, mach_vm_size_t, boolean_t, vm_prot_t) {};
+static boolean_t (*receiverCheckMap)(vm_map_t, vm_map_offset_t, vm_map_offset_t, vm_prot_t) {};
+static int (*receiverProcPID)(proc_t) {};
+static void (*receiverProcName)(int, char *, int) {};
+static vnode_t (*receiverProcVnode)(proc_t) {};
+static int (*receiverPutVnode)(vnode_t) {};
+static const uint8_t *(*receiverCDHash)(proc_t) {};
+static void (*receiverSignal)(int, int) {};
+static void publishReceiverIdentity(thread_call_param_t, thread_call_param_t) {
+    IOLockLock(receiverInstallLock);
+    const auto s = receiverCounters;
+    const bool hook = receiverHookReady;
+    IOLockUnlock(receiverInstallLock);
+    char text[512];
+    snprintf(text, sizeof(text),
+             "v1 requested=1 enabled=%u hook=%u status=%s attempts=%llu installed=%llu already=%llu refused=%llu "
+             "rolledBack=%llu fatal=%llu privateWrites=%llu lastPID=%u lastResult=%u sharedWrites=0",
+             s.active ? 1U : 0U, hook ? 1U : 0U, s.status, s.attempts, s.installed, s.already, s.refused,
+             s.rolledBack, s.fatal, s.privateWrites, s.lastPID, s.lastResult);
+    IORegistryEntry::getRegistryRoot()->setProperty("BTLEAdvReceiverIdentity", text);
+}
+static void receiverStatus(const char *status) {
+    IOLockLock(receiverInstallLock);
+    receiverCounters.status = status;
+    receiverCounters.active = false;
+    IOLockUnlock(receiverInstallLock);
+    thread_call_enter(receiverPublishCall);
+}
+static void patchedReceiverQos(task_t task, thread_t thread) {
+    FunctionCast(patchedReceiverQos, origReceiverQos)(task, thread);
+    if (!receiverRequested || !receiverHookReady || !task) return;
+    auto process = static_cast<proc_t>(receiverGetBSD(task));
+    if (!process) return;
+    const int pid = receiverProcPID(process);
+    char name[32] {};
+    receiverProcName(pid, name, sizeof(name));
+    if (strcmp(name, "sharingd")) return;
+    // Serialize complete transactions, including duplicate startup callbacks.
+    // No spinlock or signature-validation lock is held across VM operations.
+    IOLockLock(receiverInstallLock);
+    if (receiverHalted) { IOLockUnlock(receiverInstallLock); return; }
+    ++receiverCounters.attempts;
+    receiverCounters.lastPID = uint32_t(pid);
+    char path[PATH_MAX] {};
+    uint8_t cdhash[20] {};
+    bool haveHash = false;
+    auto vnode = receiverProcVnode(process); // returns an iocount; never retained past this check
+    if (vnode) {
+        int length = sizeof(path);
+        if (vn_getpath(vnode, path, &length)) path[0] = 0;
+        const auto *hash = receiverCDHash(process);
+        if (hash) { memcpy(cdhash, hash, sizeof(cdhash)); haveHash = true; }
+        receiverPutVnode(vnode);
+    }
+    auto profile = BTLEAdv::receiverIdentityAllowed(true, true, receiverOSBuild, path,
+                                                   haveHash ? cdhash : nullptr, haveHash ? sizeof(cdhash) : 0);
+    auto map = profile == BTLEAdv::ReceiverProfileResult::Ready ? receiverGetMap(task) : nullptr;
+    uint64_t base = map ? uint64_t(receiverMapMin(map)) : 0;
+    auto read = [map](uint64_t at, void *bytes, size_t length) {
+        return receiverReadMap(map, at, bytes, length);
+    };
+    if (profile == BTLEAdv::ReceiverProfileResult::Ready)
+        profile = BTLEAdv::inspectReceiverImage(base, read);
+    bool fatal = false;
+    if (profile != BTLEAdv::ReceiverProfileResult::Ready) {
+        ++receiverCounters.refused;
+        receiverCounters.active = false;
+        receiverCounters.status = BTLEAdv::receiverProfileStatus(profile);
+        receiverCounters.lastResult = uint32_t(profile);
+    } else {
+        auto *scratch = static_cast<BTLEAdv::PrivateScratch *>(IOMalloc(sizeof(BTLEAdv::PrivateScratch)));
+        if (!scratch) {
+            ++receiverCounters.refused;
+            receiverCounters.active = false;
+            receiverCounters.status = "scratch_unavailable";
+        } else {
+            const auto result = BTLEAdv::installReceiverPrivate(base, *scratch, read,
+                [map](uint64_t at, const void *bytes, size_t length) {
+                    ++receiverCounters.privateWrites;
+                    return receiverWriteMap(map, bytes, at, length);
+                },
+                [map](uint64_t at, unsigned protection) {
+                    return receiverProtectMap(map, at, 4096, FALSE, vm_prot_t(protection));
+                },
+                [map](uint64_t at) {
+                    return receiverCheckMap(map, at, at + 4096, VM_PROT_READ | VM_PROT_EXECUTE) &&
+                           !receiverCheckMap(map, at, at + 4096, VM_PROT_WRITE);
+                });
+            IOFree(scratch, sizeof(BTLEAdv::PrivateScratch));
+            receiverCounters.lastResult = uint32_t(result);
+            receiverCounters.active = false;
+            switch (result) {
+                case BTLEAdv::PrivateResult::Installed:
+                    ++receiverCounters.installed; receiverCounters.active = true; receiverCounters.status = "installed"; break;
+                case BTLEAdv::PrivateResult::AlreadyInstalled:
+                    ++receiverCounters.already; receiverCounters.active = true; receiverCounters.status = "already_installed"; break;
+                case BTLEAdv::PrivateResult::Rejected:
+                    ++receiverCounters.refused; receiverCounters.status = "unsupported_page_layout"; break;
+                case BTLEAdv::PrivateResult::ReadError:
+                    ++receiverCounters.refused; receiverCounters.status = "private_page_read_failed"; break;
+                case BTLEAdv::PrivateResult::ProtectionRefused:
+                    ++receiverCounters.refused; receiverCounters.status = "private_protection_refused"; break;
+                case BTLEAdv::PrivateResult::RolledBack:
+                    ++receiverCounters.rolledBack; receiverCounters.status = "rolled_back"; break;
+                case BTLEAdv::PrivateResult::Fatal:
+                    ++receiverCounters.fatal; receiverCounters.status = "rollback_failed_halted"; receiverHalted = fatal = true; break;
+            }
+        }
+    }
+    IOLockUnlock(receiverInstallLock);
+    thread_call_enter(receiverPublishCall);
+    // An unverifiable rollback must not let this exact target run damaged code.
+    // Future attempts stay off; no signing or global enforcement flag is changed.
+    if (fatal) receiverSignal(pid, SIGKILL);
+}
+static void initializeReceiverIdentity() {
+    receiverRequested = checkKernelArgument("-btleadvreceiveridentity");
+    if (!receiverRequested) return;
+    receiverInstallLock = IOLockAlloc();
+    if (receiverInstallLock) receiverPublishCall = thread_call_allocate(publishReceiverIdentity, nullptr);
+    if (!receiverInstallLock || !receiverPublishCall) {
+        if (receiverInstallLock) { IOLockFree(receiverInstallLock); receiverInstallLock = nullptr; }
+        IORegistryEntry::getRegistryRoot()->setProperty("BTLEAdvReceiverIdentity",
+            "v1 requested=1 enabled=0 hook=0 status=resources_unavailable privateWrites=0 sharedWrites=0");
+        return;
+    }
+    receiverStatus("awaiting_kernel_symbols");
+}
+static void routeReceiverIdentity(KernelPatcher &patcher) {
+    if (!receiverRequested || !receiverInstallLock || !receiverPublishCall) return;
+#if defined(BTLEADV_SEQUOIA) || defined(BTLEADV_SONOMA)
+    receiverStatus("unsupported_platform");
+    return;
+#else
+    patcher.clearError();
+    receiverOSBuild = reinterpret_cast<const char *>(patcher.solveSymbol(KernelPatcher::KernelID, "_osversion"));
+    if (!receiverOSBuild) { patcher.clearError(); receiverStatus("missing_os_build_symbol"); return; }
+    // launchd sets kern.osversion after Lilu's early patcher callback. An empty
+    // build is pending, not unsupported. Route startup observation, but the
+    // exact-build gate in patchedReceiverQos still precedes every map access.
+    const bool buildPending = receiverOSBuild[0] == '\0';
+    if (!buildPending && !BTLEAdv::receiverOSBuildKnown(receiverOSBuild)) {
+        patcher.clearError(); receiverStatus("unsupported_os_build"); return;
+    }
+    // Resolve only inside the opt-in, supported-build path. Missing private APIs
+    // disable this feature rather than adding unresolved dependencies at load.
+    receiverGetBSD = reinterpret_cast<decltype(receiverGetBSD)>(patcher.solveSymbol(KernelPatcher::KernelID, "_get_bsdtask_info"));
+    receiverGetMap = reinterpret_cast<decltype(receiverGetMap)>(patcher.solveSymbol(KernelPatcher::KernelID, "_get_task_map"));
+    receiverMapMin = reinterpret_cast<decltype(receiverMapMin)>(patcher.solveSymbol(KernelPatcher::KernelID, "_get_map_min"));
+    receiverReadMap = reinterpret_cast<decltype(receiverReadMap)>(patcher.solveSymbol(KernelPatcher::KernelID, "_vm_map_read_user"));
+    receiverWriteMap = reinterpret_cast<decltype(receiverWriteMap)>(patcher.solveSymbol(KernelPatcher::KernelID, "_vm_map_write_user"));
+    receiverProtectMap = reinterpret_cast<decltype(receiverProtectMap)>(patcher.solveSymbol(KernelPatcher::KernelID, "_mach_vm_protect"));
+    receiverCheckMap = reinterpret_cast<decltype(receiverCheckMap)>(patcher.solveSymbol(KernelPatcher::KernelID, "_vm_map_check_protection"));
+    receiverProcPID = reinterpret_cast<decltype(receiverProcPID)>(patcher.solveSymbol(KernelPatcher::KernelID, "_proc_pid"));
+    receiverProcName = reinterpret_cast<decltype(receiverProcName)>(patcher.solveSymbol(KernelPatcher::KernelID, "_proc_name"));
+    receiverProcVnode = reinterpret_cast<decltype(receiverProcVnode)>(patcher.solveSymbol(KernelPatcher::KernelID, "_proc_getexecutablevnode_noblock"));
+    receiverPutVnode = reinterpret_cast<decltype(receiverPutVnode)>(patcher.solveSymbol(KernelPatcher::KernelID, "_vnode_put"));
+    receiverCDHash = reinterpret_cast<decltype(receiverCDHash)>(patcher.solveSymbol(KernelPatcher::KernelID, "_cs_get_cdhash"));
+    receiverSignal = reinterpret_cast<decltype(receiverSignal)>(patcher.solveSymbol(KernelPatcher::KernelID, "_proc_signal"));
+    const bool ready = receiverGetBSD && receiverGetMap && receiverMapMin && receiverReadMap && receiverWriteMap &&
+        receiverProtectMap && receiverCheckMap && receiverProcPID && receiverProcName && receiverProcVnode &&
+        receiverPutVnode && receiverCDHash && receiverSignal && patcher.getError() == KernelPatcher::Error::NoError;
+    patcher.clearError();
+    if (!ready) { receiverStatus("missing_kernel_symbols"); return; }
+    KernelPatcher::RouteRequest request("_task_set_main_thread_qos", patchedReceiverQos, origReceiverQos);
+    const bool routed = patcher.routeMultipleLong(KernelPatcher::KernelID, &request, 1);
+    patcher.clearError();
+    IOLockLock(receiverInstallLock); receiverHookReady = routed; IOLockUnlock(receiverInstallLock);
+    receiverStatus(routed ? (buildPending ? "awaiting_os_build" : "awaiting_process") : "startup_hook_failed");
+#endif
 }
 
 // APFS's check of file data read from disk (#62). For bluetoothd's file, when the block being checked holds a
@@ -860,6 +1054,7 @@ PluginConfiguration ADDPR(config) {
         // Advertising alone, to compare with both.
         patchScanning = !checkKernelArgument("-btlenoscan");
         patchDuplicateFilter = checkKernelArgument("-btleadvnodupfilter");
+        initializeReceiverIdentity();
         patchLocalKeys = checkKernelArgument("-btleadvlocalkeys");
         patchIrkList = checkKernelArgument("-btleadvirklist");
         {
@@ -896,6 +1091,7 @@ PluginConfiguration ADDPR(config) {
             keepSymbols = PE_parse_boot_argn("keepsyms", &keep, sizeof(keep)) && keep;
         }
         lilu.onPatcherLoadForce([](void *, KernelPatcher &patcher) {
+            routeReceiverIdentity(patcher);
             // Before anything else: the Boot KC's symbols are only sure to be there this early (#121).
             if (apfsHookWanted)
                 findApfsVerify();
