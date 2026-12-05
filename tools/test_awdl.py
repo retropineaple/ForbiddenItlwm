@@ -7,7 +7,7 @@ import tempfile
 
 root = Path(__file__).resolve().parents[1]
 with tempfile.TemporaryDirectory(prefix="forbiddenitlwm-tests-") as directory:
-    for name in ("awdl_requested_configuration", "awdl_protocol", "awdl_frame_builder", "awdl_sync_prefix", "awdl_local_schedule", "awdl_probe_policy", "awdl_data_payload", "awdl_data_frame", "awdl_observation", "awdl_regulatory", "awdl_tx_burst", "awdl_peer_schedule", "awdl_peer_slots", "awdl_amsdu", "awdl_channel_mix", "awdl_airtime", "awdl_rx_dup", "awdl_sched_restart", "awdl_slot_diag", "awdl_frame_dump", "awdl_ba_tx_rules", "awdl_listener_width", "awdl_chain_rssi", "awdl_session_follow", "awdl_exec_plan", "awdl_peer_cache", "awdl_cache_stations", "awdl_election", "awdl_build_guard", "btleadv_hci", "btleadv_verify", "btleadv_advlog", "btleadv_kcsymbol", "btleadv_irk", "eapol_key_length", "ptk_derive", "wcl_transition", "wcl_sae", "wcl_scan_ssid", "wcl_hidden_ssid", "wcl_scan_diag", "counted_copy", "scan_cursor", "infra_report", "native_scan"):
+    for name in ("awdl_requested_configuration", "awdl_protocol", "awdl_frame_builder", "awdl_sync_prefix", "awdl_local_schedule", "awdl_probe_policy", "awdl_data_payload", "awdl_data_frame", "awdl_observation", "awdl_regulatory", "awdl_tx_burst", "awdl_peer_schedule", "awdl_peer_slots", "awdl_amsdu", "awdl_channel_mix", "awdl_airtime", "awdl_rx_dup", "awdl_sched_restart", "awdl_slot_diag", "awdl_frame_dump", "awdl_ba_tx_rules", "awdl_listener_width", "awdl_chain_rssi", "awdl_session_follow", "awdl_exec_plan", "awdl_peer_cache", "awdl_cache_stations", "awdl_election", "awdl_build_guard", "btleadv_hci", "btleadv_verify", "btleadv_presence_order", "btleadv_presence_order_groups", "btleadv_advlog", "btleadv_kcsymbol", "btleadv_irk", "eapol_key_length", "ptk_derive", "wcl_transition", "wcl_sae", "wcl_scan_ssid", "wcl_hidden_ssid", "wcl_scan_diag", "counted_copy", "scan_cursor", "infra_report", "native_scan"):
         output = Path(directory) / name
         subprocess.run([
             "xcrun", "clang++", "-std=c++14",
@@ -87,6 +87,8 @@ with tempfile.TemporaryDirectory(prefix="forbidden-lqm-") as directory:
 subprocess.run(["python3", str(root / "tests/awdl_tx_park.py")], check=True)
 subprocess.run(["python3", str(root / "tests/awdl_amsdu_send.py")], check=True)
 
+subprocess.run(["python3", str(root / "tests/btleadv_presence_order_completion.py")], check=True)
+subprocess.run(["python3", str(root / "tests/btleadv_presence_observer.py")], check=True)
 # Country experiment validates the actual two-byte mailbox, including nonterminated input.
 subprocess.run(["python3", str(root / "tests/macos_country_mailbox.py")], check=True)
 
