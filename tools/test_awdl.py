@@ -39,6 +39,7 @@ subprocess.run(["python3", str(root / "tests/monitor_probe.py")], check=True)
 subprocess.run(["python3", str(root / "tests/awdl_reconnect_recovery.py")], check=True)
 # Joins in crowded places and on 802.1X networks: extracted net80211 bodies (#69, runmain).
 subprocess.run(["python3", str(root / "tests/node_cache_join.py")], check=True)
+subprocess.run(["python3", str(root / "tests/ht_primary_channel.py")], check=True)
 subprocess.run(["python3", str(root / "tests/wcl_enterprise_link.py")], check=True)
 subprocess.run(["python3", str(root / "tests/wcl_lid_wake.py")], check=True)
 subprocess.run(["python3", str(root / "tests/awdl_tlc_rates.py")], check=True)
