@@ -21,3 +21,30 @@ Build it with `tools/build_btleadv.py`, as described in [docs/INSTALL.md](../doc
 ## License
 
 GPL-3.0-only. The HCI hook follows IntelBTPatcher (OpenIntelWireless/IntelBluetoothFirmware, GPL-3.0), and the page hook follows BlueToolFixup (acidanthera/BrcmPatchRAM). The full text is in [LICENSE](LICENSE).
+
+
+## Experimental advertiser-only overlap policy
+
+`-btleadvpresenceorder`, with `-btleadv`, enables only the short-hash ordering
+policy described in [BOOT-FLAGS](../docs/BOOT-FLAGS.md). This branch contains no
+sharingd receiver patch, experiment control interface or extra scanner. The
+policy requires actual successful address/parameter completions and owns any
+replacement USB buffer until the original callback. Unknown formats and finite
+permutation limits cannot provide a universal workaround. Capture, allocation,
+queue-cap or commit failures fall back to the caller's unchanged original USB
+request and completion. An actual USB submit error is returned unchanged and
+never causes a second command to be sent. Failed rewrite attempts discard only
+matching metadata; a missing event observation invalidates metadata rather than
+guessing an ACK. `resourceFailed` counts abandoned rewrite attempts.
+
+The capture/plan scratch frame is in a non-inlined opt-in helper, outside the
+ordinary HCI command frame. Presence metadata uses a separate interrupt-safe
+spinlock for bounded work; no presence completion callback takes `hciLock`.
+Descriptor holds, allocations, frees, registry publication and original
+callbacks stay outside that spinlock.
+
+This revised fallback/completion implementation still needs fresh stock-Wi-Fi
+hardware validation. Earlier advertiser A1/B1 and combined-candidate results
+do not validate this revision. In particular, cross-account Contacts Only
+discovery where the peer knows just one identifier remains untested on hardware;
+the permutation/membership host model does not establish receiver compatibility.
