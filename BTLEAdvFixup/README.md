@@ -18,6 +18,8 @@ A Lilu plugin that lets macOS start Bluetooth LE advertising, which AirDrop need
 
 Build it with `tools/build_btleadv.py`, as described in [docs/INSTALL.md](../docs/INSTALL.md).
 
+An independent, off-by-default receiver compatibility experiment is documented in [RECEIVER-IDENTITY.md](RECEIVER-IDENTITY.md). It is restricted to one exact `sharingd` build and has not yet completed isolated hardware validation with official Wi-Fi.
+
 ## License
 
 GPL-3.0-only. The HCI hook follows IntelBTPatcher (OpenIntelWireless/IntelBluetoothFirmware, GPL-3.0), and the page hook follows BlueToolFixup (acidanthera/BrcmPatchRAM). The full text is in [LICENSE](LICENSE).
