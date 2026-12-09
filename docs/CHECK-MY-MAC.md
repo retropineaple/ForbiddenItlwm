@@ -49,7 +49,7 @@ everything, for example not BTLEAdvFixup's APFS and USB hooks. Anything else lis
 adds your build, the driver keeps AirDrop off on it (unless it runs an "expected" Sequoia 15.8.x kernel, or you use
 `-itlawdlanybuild`).
 
-## Unsupported macOS versions (Ventura and older)
+## Unsupported macOS versions (Monterey and older)
 
 The script also runs there. With no build to compare against it only reports what it measures, marked `(measured)`,
 and checks the imports against the Sonoma build. For a deeper look, add `--details report.txt`: it writes the full
