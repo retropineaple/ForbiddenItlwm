@@ -184,8 +184,8 @@ struct VerifyArgs {
     void **verifyContext;
     int flags;
     vfs_context_t context;
-#if !defined(BTLEADV_SEQUOIA) && !defined(BTLEADV_SONOMA)
-    void *verifyKind;   // from macOS 26
+#if !defined(BTLEADV_SEQUOIA) && !defined(BTLEADV_SONOMA) && !defined(BTLEADV_VENTURA)
+    void *verifyKind;   // from macOS 26 (22H730's VNOP_VERIFY passes the Sonoma layout)
 #endif
 };
 static mach_vm_address_t orig_apfs_verify {};
@@ -867,7 +867,10 @@ PluginConfiguration ADDPR(config) {
     bootargBeta, arrsize(bootargBeta),
     // Lilu disables a plugin outside this range. Each build declares only its own macOS version:
     // before 0.8.3 the Sequoia build declared Tahoe here too, so Lilu never started it on Sequoia.
-#if defined(BTLEADV_SONOMA)
+#if defined(BTLEADV_VENTURA)
+    KernelVersion::Ventura,
+    KernelVersion::Ventura,
+#elif defined(BTLEADV_SONOMA)
     KernelVersion::Sonoma,
     KernelVersion::Sonoma,
 #elif defined(BTLEADV_SEQUOIA)

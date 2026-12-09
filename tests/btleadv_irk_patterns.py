@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check BTLEAdvFixup's irkList patterns (-btleadvirklist) against real Tahoe, Sequoia and Sonoma bluetoothd builds.
+"""Check BTLEAdvFixup's irkList patterns (-btleadvirklist) against real Tahoe, Sequoia, Sonoma and Ventura bluetoothd builds.
 
 Default: this Mac's /usr/sbin/bluetoothd. --binary may be given more than once (fat or thin x86_64 files).
 For each binary, one build-family wrapper set must match, each site exactly
@@ -27,7 +27,7 @@ def table(name):
 
 
 SETS = {s: [(n, table('irk%sFind%s' % (n, s)), table('irk%sReplace%s' % (n, s))) for n in ('Add', 'Remove', 'Clear')]
-        for s in ('2671', '2673', '158', '15789', '1573', '14889', '1487')}
+        for s in ('2671', '2673', '158', '15789', '1573', '14889', '1487', '1378')}
 for s, rows in SETS.items():
     for n, f, r in rows:
         assert len(f) == len(r) == 12, (s, n)
@@ -88,7 +88,7 @@ for path in binaries:
         assert b'\xbf\xe9\x00\x00\x00' in body, '%s: %s does not send vendor id 0xe9' % (path, n)
     assert slots[1] == slots[0] + 8 and slots[2] == slots[0] + 16, 'slots not add/remove/clear in a row'
     if matched[0] not in ('2671', '2673'):
-        names = {'1487': ['0'], '14889': ['1'], '1573': ['2'], '15789': ['3'], '158': ['4', '5']}
+        names = {'1487': ['0'], '14889': ['1'], '1573': ['2'], '15789': ['3'], '158': ['4', '5'], '1378': ['6']}
         candidates = [(suffix, table('irkVscPort' + suffix + 'Find'), table('irkVscPort' + suffix + 'Replace'))
                       for suffix in names[matched[0]]]
         original = [row for row in candidates if binary.count(row[1]) == 1]
@@ -110,10 +110,12 @@ for path in binaries:
         assert vr[:4] == bytes.fromhex('4585f675') # test r14d; jne past stores
         prefix = 5 + vr[4]
         sequoia = matched[0].startswith('15')
-        offset = 0x17c if sequoia else 0x172
-        stores = (bytes.fromhex('6641c787') if sequoia else bytes.fromhex('66c783'))
+        ventura = matched[0] == '1378'
+        # Sequoia and Ventura keep the table base in %r15 (REX.B stores), Sonoma in %rbx.
+        offset = 0x17c if sequoia else 0x160 if ventura else 0x172
+        stores = (bytes.fromhex('6641c787') if sequoia or ventura else bytes.fromhex('66c783'))
         stores += struct.pack('<I', offset) + bytes.fromhex('0101')
-        stores += bytes.fromhex('41c687') if sequoia else bytes.fromhex('c683')
+        stores += bytes.fromhex('41c687') if sequoia or ventura else bytes.fromhex('c683')
         stores += struct.pack('<I', offset + 2) + b'\x01'
         assert vr[5:prefix] == stores, (path, 'unexpected table stores')
         assert site + 7 + struct.unpack_from('<i', vf, 3)[0] == \

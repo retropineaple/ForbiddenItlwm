@@ -17,16 +17,17 @@ args = parser.parse_args()
 binaries = args.binary or [Path('/usr/sbin/bluetoothd')]
 
 source = (root / 'BTLEAdvFixup/BTLEAdvPatches.hpp').read_text()
-sections = source.split('#if !defined(BTLEADV_SEQUOIA) && !defined(BTLEADV_SONOMA)', 1)[1]
+sections = source.split('#if !defined(BTLEADV_SEQUOIA) && !defined(BTLEADV_SONOMA) && !defined(BTLEADV_VENTURA)', 1)[1]
 tahoe, older = sections.split('\n#elif defined(BTLEADV_SEQUOIA)\n', 1)
-sequoia, sonoma = older.split('\n#else\n', 1)
+sequoia, older = older.split('\n#elif defined(BTLEADV_VENTURA)\n', 1)
+ventura, sonoma = older.split('\n#else\n', 1)
 
 def table(text, name):
     body = re.search(r'%s\[\] = \{(.*?)\};' % name, text, re.S).group(1)
     return bytes(int(x, 16) for x in re.findall(r'0x[0-9a-f]{2}', body))
 
 SETS = {}
-for name, text in [('tahoe', tahoe), ('sequoia', sequoia), ('sonoma', sonoma)]:
+for name, text in [('tahoe', tahoe), ('sequoia', sequoia), ('sonoma', sonoma), ('ventura', ventura)]:
     find, replace = table(text, 'localKeysFind'), table(text, 'localKeysReplace')
     assert len(find) == len(replace)
     at = find.index(bytes.fromhex('0fb6'))
@@ -37,7 +38,7 @@ for name, text in [('tahoe', tahoe), ('sequoia', sequoia), ('sonoma', sonoma)]:
     assert replace[at:at+size] == bytes.fromhex('31c9') + b'\x90' * (size-2)
     assert find[:at] == replace[:at] and find[at+size:] == replace[at+size:]
     SETS[name] = (find, replace)
-assert source.count('Patch{localKeysFind, localKeysReplace, sizeof(localKeysFind), false, false, true}') == 3
+assert source.count('Patch{localKeysFind, localKeysReplace, sizeof(localKeysFind), false, false, true}') == 4
 
 
 def x86_64(raw):

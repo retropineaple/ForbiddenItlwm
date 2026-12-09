@@ -5,6 +5,7 @@ Default: the Tahoe 26.7.1 set against this Mac's /usr/sbin/bluetoothd.
   --set 2672 --binary <path>          the single 26.7.2 extendedConnection pattern against a 26.7.2 bluetoothd
   --set 2673 --binary <path>          the Tahoe 26.7.3 set against a 26.7.3 bluetoothd
   --target sequoia --binary <path>   the Sequoia set against a 15.8, 15.8.2 or 15.8.3 bluetoothd
+  --target ventura --binary <path>   the Ventura set against a 13.7.8 (22H730) bluetoothd
 For Tahoe it also checks that the other Tahoe set matches nothing in the binary.
 
 This shows each pattern matches exactly once and changes only what it should. It
@@ -14,15 +15,16 @@ import argparse,re
 from pathlib import Path
 root=Path(__file__).resolve().parents[1]
 parser=argparse.ArgumentParser()
-parser.add_argument('--target',choices=('tahoe','sequoia','sonoma'),default='tahoe')
+parser.add_argument('--target',choices=('tahoe','sequoia','sonoma','ventura'),default='tahoe')
 parser.add_argument('--binary',type=Path,default=Path('/usr/sbin/bluetoothd'))
 parser.add_argument('--set',choices=('2671','2672','2673'),default='2671',help='Tahoe only: which build set to check')
 args=parser.parse_args()
 whole=(root/'BTLEAdvFixup/BTLEAdvPatches.hpp').read_text()
-body=whole.split('#if !defined(BTLEADV_SEQUOIA) && !defined(BTLEADV_SONOMA)',1)[1]
+body=whole.split('#if !defined(BTLEADV_SEQUOIA) && !defined(BTLEADV_SONOMA) && !defined(BTLEADV_VENTURA)',1)[1]
 tahoe,rest=body.split('\n#elif defined(BTLEADV_SEQUOIA)\n',1)
-sequoia,sonoma=rest.split('\n#else\n',1)
-source={'tahoe':tahoe,'sequoia':sequoia,'sonoma':sonoma}[args.target]
+sequoia,rest=rest.split('\n#elif defined(BTLEADV_VENTURA)\n',1)
+ventura,sonoma=rest.split('\n#else\n',1)
+source={'tahoe':tahoe,'sequoia':sequoia,'sonoma':sonoma,'ventura':ventura}[args.target]
 suffix='' if args.target!='tahoe' or args.set=='2671' else args.set
 other='2673' if args.target=='tahoe' and args.set=='2671' else ''
 def table(name, sfx=None):
@@ -32,9 +34,10 @@ def table(name, sfx=None):
 # Read the x86_64 slice directly. lipo writing from a mapped copy of this file failed
 # once with "Bad address" on a cold page cache, while a plain read was fine.
 raw=args.binary.read_bytes()
-assert raw[:4]==bytes.fromhex('cafebabe')
-binary=None
-for i in range(int.from_bytes(raw[4:8],'big')):
+# A thin x86_64 file (an extracted slice) is used as it is.
+assert raw[:4] in (bytes.fromhex('cafebabe'),bytes.fromhex('cffaedfe'))
+binary=raw if raw[:4]==bytes.fromhex('cffaedfe') else None
+for i in range(int.from_bytes(raw[4:8],'big') if binary is None else 0):
     entry=raw[8+20*i:28+20*i]
     if int.from_bytes(entry[:4],'big')==0x1000007:
         offset=int.from_bytes(entry[8:12],'big');binary=raw[offset:offset+int.from_bytes(entry[12:16],'big')]
@@ -66,7 +69,7 @@ for name in ('advertising','scanning','randomAddress','extendedConnection'):
     if binary.count(find)==0 and binary.count(replace)==1:
         binary=binary.replace(replace,find)
         print('%s: this read returned the patched page, checked against the original bytes'%name)
-queries={'tahoe':('ff9118090000','ff91a8090000'),'sequoia':('ff91c0070000','ff9148080000'),'sonoma':('ff9100070000','ff9170070000')}[args.target]
+queries={'tahoe':('ff9118090000','ff91a8090000'),'sequoia':('ff91c0070000','ff9148080000'),'sonoma':('ff9100070000','ff9170070000'),'ventura':('ff9118060000','ff9170060000')}[args.target]
 checks=[('advertising',bytes.fromhex(queries[0])),('scanning',bytes.fromhex(queries[1]))]
 for name,query in checks:
     find,replace=table(name+'Find'),table(name+'Replace')
@@ -93,8 +96,13 @@ if binary.count(find)!=1:
     raise SystemExit('extendedConnection pattern matches %d times'%binary.count(find))
 offset=binary.index(find)
 assert offset//4096==(offset+len(find)-1)//4096,'pattern crosses a page'
-assert len(find)==len(replace) and find[7:]==replace[7:] and binary.count(replace)==0
-assert find[:3]==bytes.fromhex('0fb6bd') and replace[:7]==bytes.fromhex('bf010000009090')
+if args.target=='ventura':
+    # 22H730 keeps the value in %r15b: "movzbl %r15b,%edi" (4 bytes) becomes "xor edi,edi; inc edi".
+    assert len(find)==len(replace) and find[4:]==replace[4:] and binary.count(replace)==0
+    assert find[:4]==bytes.fromhex('410fb6ff') and replace[:4]==bytes.fromhex('31ffffc7') and find[4]==0xe8
+else:
+    assert len(find)==len(replace) and find[7:]==replace[7:] and binary.count(replace)==0
+    assert find[:3]==bytes.fromhex('0fb6bd') and replace[:7]==bytes.fromhex('bf010000009090')
 if args.target=='tahoe':
     # The other Tahoe set must match nothing here, or it could patch the wrong place.
     for name in ('advertising','scanning','randomAddress','extendedConnection'):

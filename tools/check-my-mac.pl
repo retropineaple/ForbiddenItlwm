@@ -87,6 +87,16 @@ our @KNOWN = (
     ['sonoma', 'randomAddress', 'randomAddressFind1487', '83b8c402000003772331ffe800a6d6ff', '83b8c402000003772390909090909090'],
     ['sonoma', 'extendedConnection', 'extendedConnectionFind1487', '0fb6bd6effffffe8ccc0d7ff', 'bf010000009090e8ccc0d7ff'],
     ['sonoma', 'advertisingSets', 'advertisingSetsFind', '448bb7c40200004181fed0070000720db0044181fea00f0000734deb7a4585f67446', '448bb7c40200004181fed0070000720db0044181fea00f0000734deb7a4585f69090'],
+    ['ventura', 'advertising', 'advertisingFind', '84c00f8432010000e8ec1bfcff488b084889c7ff911806000089c3', '84c0909090909090e8ec1bfcff488b084889c7b8010000009089c3'],
+    ['ventura', 'scanning', 'scanningFind', '84c00f8432010000e87c1efcff488b084889c7ff917006000089c3', '84c0909090909090e87c1efcff488b084889c7b8010000009089c3'],
+    ['ventura', 'randomAddress', 'randomAddressFind', '83b88002000003772331ffe8148fdaff', '83b88002000003772390909090909090'],
+    ['ventura', 'extendedConnection', 'extendedConnectionFind', '410fb6ffe895a4dbff', '31ffffc7e895a4dbff'],
+    ['ventura', 'dupFilter', 'dupFilterFind', '80bd24feffff0075094584ed740431c0eb0a8b8524feffff34018803884303', '8b8524feffff34018803c6430300eb0feb0a8b8524feffff34018803884303'],
+    ['ventura', 'localKeys', 'localKeysFind', '8b45a80fb6c8488d7dac4d89f8e8f0d4ffff', '8b45a831c990488d7dac4d89f8e8f0d4ffff'],
+    ['ventura', 'irkAdd', 'irkAddFind1378', '488b05b0646e004885c07413', '488d05cfe4fcff4885c07413'],
+    ['ventura', 'irkRemove', 'irkRemoveFind1378', '488b0536646e004885c07417', '488d05a5e6fcff4885c07417'],
+    ['ventura', 'irkClear', 'irkClearFind1378', '488b05bd636e004885c0740c', '488d05d9e7fcff4885c0740c'],
+    ['ventura', 'irkVscPort6', 'irkVscPort6Find', '4c8d250c155d00498b1c244889df31f6e89ae23d0084c074354489f6e892f0ffff4c8d45b041c7000201220849894004488d3d7c84d7ff488d0d65f84b004889de31d241b90c000000e845dd3d00', '4585f675126641c78760010000010141c68762010000014c8d25f5145d00498b1c249090909090909090909090909090909090909090909090909090909090909090909090909090909090909090'],
 );
 # END GENERATED PATTERNS
 
