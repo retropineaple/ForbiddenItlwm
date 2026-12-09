@@ -1,4 +1,6 @@
-#ifdef AIRPORT_WCL
+#if !defined(AIRPORT_WCL) && defined(__MAC_13_0) && __IO80211_TARGET == __MAC_13_0
+#include "macOS13/IOSkywalkEthernetInterface.h"   // Ventura 13.7.8 (22H730)
+#elif defined(AIRPORT_WCL)
 #if __IO80211_TARGET == __MAC_15_2
 #include "macOS15/IOSkywalkEthernetInterface.h"
 #else
