@@ -85,6 +85,12 @@ if os.environ.get("FORBIDDEN_SEQUOIA_BLUETOOTHD"):
                     "--binary", os.environ["FORBIDDEN_SEQUOIA_BLUETOOTHD"]], check=True)
     subprocess.run(["python3", str(root / "tests/btleadv_advsets.py"), "--target", "sequoia",
                     "--binary", os.environ["FORBIDDEN_SEQUOIA_BLUETOOTHD"]], check=True)
+# The Ventura set needs a 13.7.8 (22H730) bluetoothd. Point this at one to check it.
+if os.environ.get("FORBIDDEN_VENTURA_BLUETOOTHD"):
+    subprocess.run(["python3", str(root / "tests/btleadv_patterns.py"), "--target", "ventura",
+                    "--binary", os.environ["FORBIDDEN_VENTURA_BLUETOOTHD"]], check=True)
+    subprocess.run(["python3", str(root / "tests/btleadv_advsets.py"), "--target", "ventura",
+                    "--binary", os.environ["FORBIDDEN_VENTURA_BLUETOOTHD"]], check=True)
 subprocess.run(["python3", str(root / "tests/awdl_snapshot.py")], check=True)
 subprocess.run(["python3", str(root / "tests/awdl_bridge.py")], check=True)
 subprocess.run(["python3", str(root / "tests/awdl_pool_lease.py")], check=True)

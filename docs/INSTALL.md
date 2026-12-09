@@ -114,6 +114,7 @@ All of this goes on the **USB stick's** EFI.
    | Tahoe | 25.0.0 | 25.99.99 |
    | Sequoia | 24.2.0 | 24.99.99 |
    | Sonoma | 23.4.0 | 23.99.99 |
+   | Ventura (experimental) | 22.0.0 | 22.99.99 |
 
    Set `IntelBTPatcher.kext` to `Enabled` = false if you have it. This is required. Make sure no `AirportItlwm.kext` or `itlwm.kext` entry is still enabled.
 

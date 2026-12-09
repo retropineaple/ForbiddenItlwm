@@ -97,6 +97,7 @@ our @KNOWN = (
     ['ventura', 'irkRemove', 'irkRemoveFind1378', '488b0536646e004885c07417', '488d05a5e6fcff4885c07417'],
     ['ventura', 'irkClear', 'irkClearFind1378', '488b05bd636e004885c0740c', '488d05d9e7fcff4885c0740c'],
     ['ventura', 'irkVscPort6', 'irkVscPort6Find', '4c8d250c155d00498b1c244889df31f6e89ae23d0084c074354489f6e892f0ffff4c8d45b041c7000201220849894004488d3d7c84d7ff488d0d65f84b004889de31d241b90c000000e845dd3d00', '4585f675126641c78760010000010141c68762010000014c8d25f5145d00498b1c249090909090909090909090909090909090909090909090909090909090909090909090909090909090909090'],
+    ['ventura', 'advertisingSets', 'advertisingSetsFind', '8b9f8002000081fbd0070000720cb00481fba00f0000734deb7a85db7447', '8b9f8002000081fbd0070000720cb00481fba00f0000734deb7a85db9090'],
 );
 # END GENERATED PATTERNS
 
@@ -497,7 +498,7 @@ if (!defined $bt) {
     );
     $shape{scanning} = $shape{advertising};
     # The advertising set count query: chipset compared with 2000, later "test r14d,r14d; je" for chipset 0.
-    $shape{advertisingSets} = qr/\x41\x81\xfe\xd0\x07\x00\x00\x72.(?:\xb0\x04|\x41\x81\xfe\x9f\x0f)/s;
+    $shape{advertisingSets} = qr/(?:\x41\x81\xfe|\x81\xfb)\xd0\x07\x00\x00\x72.(?:\xb0\x04|\x41\x81\xfe\x9f\x0f)/s;
     for my $site (qw(advertising scanning randomAddress extendedConnection dupFilter advertisingSets)) {
         my @hits;
         my $count = sub { my ($p) = @_; my ($n, $pos, $at) = (0, 0, -1);
