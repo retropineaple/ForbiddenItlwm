@@ -1,0 +1,4881 @@
+{
+ "_source": "Ventura 13.7.8 22H730 IO80211Family (installer kernel collection), measured by tools/abi/ventura_ioctl_sizes.py",
+ "get": {
+  "1": {
+   "handler": "getSSID",
+   "kind": "zeroed",
+   "size": 40,
+   "paths": {
+    "client": {
+     "handler": "getSSID",
+     "kind": "zeroed",
+     "size": 40
+    },
+    "legacy": {
+     "handler": "getSSID",
+     "kind": "zeroed",
+     "size": 40
+    }
+   }
+  },
+  "2": {
+   "handler": "getAuthType",
+   "kind": "reqlen",
+   "size": 16,
+   "paths": {
+    "client": {
+     "handler": "getAuthType",
+     "kind": "reqlen",
+     "size": 16
+    },
+    "legacy": {
+     "handler": "getAuthType",
+     "kind": "zeroed",
+     "size": 16
+    }
+   }
+  },
+  "4": {
+   "handler": "getChannel",
+   "kind": "reqlen",
+   "size": 16,
+   "paths": {
+    "client": {
+     "handler": "getChannel",
+     "kind": "reqlen",
+     "size": 16
+    },
+    "legacy": {
+     "handler": "getChannel",
+     "kind": "zeroed",
+     "size": 16
+    }
+   }
+  },
+  "5": {
+   "handler": "getPowersave",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getPowersave",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getPowersave",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "6": {
+   "handler": "getProtMode",
+   "kind": "zeroed",
+   "size": 12,
+   "paths": {
+    "legacy": {
+     "handler": "getProtMode",
+     "kind": "zeroed",
+     "size": 12
+    }
+   }
+  },
+  "7": {
+   "handler": "getTxPower",
+   "kind": "reqlen",
+   "size": 12,
+   "paths": {
+    "client": {
+     "handler": "getTxPower",
+     "kind": "reqlen",
+     "size": 12
+    },
+    "legacy": {
+     "handler": "getTxPower",
+     "kind": "zeroed",
+     "size": 12
+    }
+   }
+  },
+  "8": {
+   "handler": "getRate",
+   "kind": "zeroed",
+   "size": 24,
+   "paths": {
+    "client": {
+     "handler": "getRate",
+     "kind": "zeroed",
+     "size": 24
+    },
+    "legacy": {
+     "handler": "getRate",
+     "kind": "zeroed",
+     "size": 24
+    }
+   }
+  },
+  "9": {
+   "handler": "getBSSID",
+   "kind": "zeroed",
+   "size": 12,
+   "paths": {
+    "client": {
+     "handler": "getBSSID",
+     "kind": "zeroed",
+     "size": 12
+    },
+    "legacy": {
+     "handler": "getBSSID",
+     "kind": "zeroed",
+     "size": 12
+    }
+   }
+  },
+  "12": {
+   "handler": "getWoWEnabled",
+   "kind": "zeroed",
+   "size": 20,
+   "paths": {
+    "client": {
+     "handler": "getCardCapabilities",
+     "kind": "frame",
+     "size": 32
+    },
+    "legacy": {
+     "handler": "getCardCapabilities",
+     "kind": "zeroed",
+     "size": 20
+    }
+   }
+  },
+  "13": {
+   "handler": "getStateReq",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getStateReq",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getStateReq",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "14": {
+   "handler": "getPhyMode",
+   "kind": "reqlen",
+   "size": 12,
+   "paths": {
+    "client": {
+     "handler": "getPhyMode",
+     "kind": "reqlen",
+     "size": 12
+    },
+    "legacy": {
+     "handler": "getPhyMode",
+     "kind": "zeroed",
+     "size": 12
+    }
+   }
+  },
+  "15": {
+   "handler": "getOpMode",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getOpMode",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getOpMode",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "16": {
+   "handler": "getRSSI",
+   "kind": "reqlen",
+   "size": 52,
+   "paths": {
+    "client": {
+     "handler": "getRSSI",
+     "kind": "reqlen",
+     "size": 52
+    },
+    "legacy": {
+     "handler": "getRSSI",
+     "kind": "zeroed",
+     "size": 52
+    }
+   }
+  },
+  "17": {
+   "handler": "getNoise",
+   "kind": "reqlen",
+   "size": 52,
+   "paths": {
+    "client": {
+     "handler": "getNoise",
+     "kind": "reqlen",
+     "size": 52
+    },
+    "legacy": {
+     "handler": "getNoise",
+     "kind": "zeroed",
+     "size": 52
+    }
+   }
+  },
+  "18": {
+   "handler": "getIntMit",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getIntMit",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getIntMit",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "19": {
+   "handler": "getPower",
+   "kind": "reqlen",
+   "size": 24,
+   "paths": {
+    "client": {
+     "handler": "getPower",
+     "kind": "reqlen",
+     "size": 24
+    },
+    "legacy": {
+     "handler": "getPower",
+     "kind": "zeroed",
+     "size": 24
+    }
+   }
+  },
+  "26": {
+   "handler": "getApMode",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getApMode",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getApMode",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "27": {
+   "handler": "getSupportedChannels",
+   "kind": "reqlen",
+   "size": 4824,
+   "paths": {
+    "client": {
+     "handler": "getSupportedChannels",
+     "kind": "reqlen",
+     "size": 4824
+    },
+    "legacy": {
+     "handler": "getSupportedChannels",
+     "kind": "kalloc",
+     "size": 4824
+    }
+   }
+  },
+  "28": {
+   "handler": "getLocale",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getLocale",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getLocale",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "29": {
+   "handler": "getDeauth",
+   "kind": "reqlen",
+   "size": 16,
+   "paths": {
+    "client": {
+     "handler": "getDeauth",
+     "kind": "reqlen",
+     "size": 16
+    },
+    "legacy": {
+     "handler": "getDeauth",
+     "kind": "zeroed",
+     "size": 16
+    }
+   }
+  },
+  "31": {
+   "handler": "getFragThreshold",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getFragThreshold",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getFragThreshold",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "32": {
+   "handler": "getRateSet",
+   "kind": "reqlen",
+   "size": 188,
+   "paths": {
+    "client": {
+     "handler": "getRateSet",
+     "kind": "reqlen",
+     "size": 188
+    },
+    "legacy": {
+     "handler": "getRateSet",
+     "kind": "zeroed",
+     "size": 188
+    }
+   }
+  },
+  "33": {
+   "handler": "getShortSlot",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "legacy": {
+     "handler": "getShortSlot",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "34": {
+   "handler": "getMulticastRate",
+   "kind": "zeroed",
+   "size": 24,
+   "paths": {
+    "client": {
+     "handler": "getMulticastRate",
+     "kind": "zeroed",
+     "size": 24
+    },
+    "legacy": {
+     "handler": "getMulticastRate",
+     "kind": "zeroed",
+     "size": 24
+    }
+   }
+  },
+  "36": {
+   "handler": "getRetryLimit",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getRetryLimit",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getRetryLimit",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "39": {
+   "handler": "getAntenna",
+   "kind": "zeroed",
+   "size": 24,
+   "paths": {
+    "legacy": {
+     "handler": "getAntenna",
+     "kind": "zeroed",
+     "size": 24
+    }
+   }
+  },
+  "40": {
+   "handler": "getROM",
+   "kind": "copy",
+   "size": 40,
+   "paths": {
+    "legacy": {
+     "handler": "getROM",
+     "kind": "copy",
+     "size": 40
+    }
+   }
+  },
+  "41": {
+   "handler": "getDTIMInt",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getDTIMInt",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getDTIMInt",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "42": {
+   "handler": "getStationList",
+   "kind": "reqlen",
+   "size": 2056,
+   "paths": {
+    "client": {
+     "handler": "getStationList",
+     "kind": "reqlen",
+     "size": 2056
+    },
+    "legacy": {
+     "handler": "getStationList",
+     "kind": "zeroed",
+     "size": 2056
+    }
+   }
+  },
+  "43": {
+   "handler": "getVersion",
+   "kind": "kalloc",
+   "size": 264,
+   "paths": {
+    "client": {
+     "handler": "getVersion",
+     "kind": "kalloc",
+     "size": 264
+    },
+    "legacy": {
+     "handler": "getVersion",
+     "kind": "kalloc",
+     "size": 264
+    }
+   }
+  },
+  "44": {
+   "handler": "getVersion",
+   "kind": "kalloc",
+   "size": 264,
+   "paths": {
+    "client": {
+     "handler": "getVersion",
+     "kind": "kalloc",
+     "size": 264
+    },
+    "legacy": {
+     "handler": "getVersion",
+     "kind": "kalloc",
+     "size": 264
+    }
+   }
+  },
+  "45": {
+   "handler": "getRand",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getRand",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getRand",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "46": {
+   "handler": "getRSN_IE",
+   "kind": "reqlen",
+   "size": 264,
+   "paths": {
+    "client": {
+     "handler": "getRSN_IE",
+     "kind": "reqlen",
+     "size": 264
+    },
+    "legacy": {
+     "handler": "getRSN_IE",
+     "kind": "zeroed",
+     "size": 264
+    }
+   }
+  },
+  "47": {
+   "handler": "getBackgroundScan",
+   "kind": "kalloc",
+   "size": 5456,
+   "paths": {
+    "legacy": {
+     "handler": "getBackgroundScan",
+     "kind": "kalloc",
+     "size": 5456
+    }
+   }
+  },
+  "48": {
+   "handler": "getAP_IE_List",
+   "kind": "reqlen",
+   "size": 1032,
+   "paths": {
+    "client": {
+     "handler": "getAP_IE_List",
+     "kind": "reqlen",
+     "size": 1032
+    },
+    "legacy": {
+     "handler": "getAP_IE_List",
+     "kind": "zeroed",
+     "size": 1032
+    }
+   }
+  },
+  "49": {
+   "handler": "getStats",
+   "kind": "reqlen",
+   "size": 20,
+   "paths": {
+    "client": {
+     "handler": "getStats",
+     "kind": "reqlen",
+     "size": 20
+    },
+    "legacy": {
+     "handler": "getStats",
+     "kind": "zeroed",
+     "size": 20
+    }
+   }
+  },
+  "50": {
+   "handler": "getAssociationStatus",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getAssociationStatus",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getAssociationStatus",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "51": {
+   "handler": "getCountryCode",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getCountryCode",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getCountryCode",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "53": {
+   "handler": "getLastRxPktData",
+   "kind": "zeroed",
+   "size": 24,
+   "paths": {
+    "legacy": {
+     "handler": "getLastRxPktData",
+     "kind": "zeroed",
+     "size": 24
+    }
+   }
+  },
+  "54": {
+   "handler": "getRadioInfo",
+   "kind": "reqlen",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getRadioInfo",
+     "kind": "reqlen",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getRadioInfo",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "55": {
+   "handler": "getGuardInterval",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getGuardInterval",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getGuardInterval",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "56": {
+   "handler": "getMimoPowersave",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getMimoPowersave",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getMimoPowersave",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "57": {
+   "handler": "getMCS",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getMCS",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getMCS",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "58": {
+   "handler": "getRIFS",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getRIFS",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getRIFS",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "59": {
+   "handler": "getLDPC",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getLDPC",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getLDPC",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "60": {
+   "handler": "getMSDU",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getMSDU",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getMSDU",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "61": {
+   "handler": "getMPDU",
+   "kind": "zeroed",
+   "size": 12,
+   "paths": {
+    "legacy": {
+     "handler": "getMPDU",
+     "kind": "zeroed",
+     "size": 12
+    }
+   }
+  },
+  "62": {
+   "handler": "getBlockAck",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "legacy": {
+     "handler": "getBlockAck",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "63": {
+   "handler": "getPLS",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "legacy": {
+     "handler": "getPLS",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "64": {
+   "handler": "getPSMP",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getPSMP",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getPSMP",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "65": {
+   "handler": "getPhySubMode",
+   "kind": "zeroed",
+   "size": 16,
+   "paths": {
+    "legacy": {
+     "handler": "getPhySubMode",
+     "kind": "zeroed",
+     "size": 16
+    }
+   }
+  },
+  "66": {
+   "handler": "getMCSIndexSet",
+   "kind": "reqlen",
+   "size": 16,
+   "paths": {
+    "client": {
+     "handler": "getMCSIndexSet",
+     "kind": "reqlen",
+     "size": 16
+    },
+    "legacy": {
+     "handler": "getMCSIndexSet",
+     "kind": "zeroed",
+     "size": 16
+    }
+   }
+  },
+  "69": {
+   "handler": "getWoWParameters",
+   "kind": "reqlen",
+   "size": 15064,
+   "paths": {
+    "client": {
+     "handler": "getWoWParameters",
+     "kind": "reqlen",
+     "size": 15064
+    },
+    "legacy": {
+     "handler": "getWoWParameters",
+     "kind": "kalloc",
+     "size": 15064
+    }
+   }
+  },
+  "71": {
+   "handler": "get40MhzIntolerant",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "get40MhzIntolerant",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "get40MhzIntolerant",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "73": {
+   "handler": "getSTA_IE_LIST",
+   "kind": "reqlen",
+   "size": 1040,
+   "paths": {
+    "client": {
+     "handler": "getSTA_IE_LIST",
+     "kind": "reqlen",
+     "size": 1040
+    },
+    "legacy": {
+     "handler": "getSTA_IE_LIST",
+     "kind": "zeroed",
+     "size": 1040
+    }
+   }
+  },
+  "77": {
+   "handler": "getRSN_Conf",
+   "kind": "reqlen",
+   "size": 164,
+   "paths": {
+    "client": {
+     "handler": "getRSN_Conf",
+     "kind": "reqlen",
+     "size": 164
+    },
+    "legacy": {
+     "handler": "getRSN_Conf",
+     "kind": "zeroed",
+     "size": 164
+    }
+   }
+  },
+  "78": {
+   "handler": "getKeyRSC",
+   "kind": "reqlen",
+   "size": 148,
+   "paths": {
+    "client": {
+     "handler": "getKeyRSC",
+     "kind": "reqlen",
+     "size": 148
+    },
+    "legacy": {
+     "handler": "getKeyRSC",
+     "kind": "zeroed",
+     "size": 148
+    }
+   }
+  },
+  "79": {
+   "handler": "getSTA_Stats",
+   "kind": "reqlen",
+   "size": 28,
+   "paths": {
+    "client": {
+     "handler": "getSTA_Stats",
+     "kind": "reqlen",
+     "size": 28
+    },
+    "legacy": {
+     "handler": "getSTA_Stats",
+     "kind": "zeroed",
+     "size": 28
+    }
+   }
+  },
+  "80": {
+   "handler": "getRoamThresh",
+   "kind": "reqlen",
+   "size": 12,
+   "paths": {
+    "client": {
+     "handler": "getRoamThresh",
+     "kind": "reqlen",
+     "size": 12
+    },
+    "legacy": {
+     "handler": "getRoamThresh",
+     "kind": "zeroed",
+     "size": 12
+    }
+   }
+  },
+  "81": {
+   "handler": "getVendorDebugFlags",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getVendorDebugFlags",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getVendorDebugFlags",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "84": {
+   "handler": "getLinkQualEventParams",
+   "kind": "zeroed",
+   "size": 20,
+   "paths": {
+    "legacy": {
+     "handler": "getLinkQualEventParams",
+     "kind": "zeroed",
+     "size": 20
+    }
+   }
+  },
+  "85": {
+   "handler": "getIE",
+   "kind": "reqlen",
+   "size": 2068,
+   "paths": {
+    "client": {
+     "handler": "getIE",
+     "kind": "reqlen",
+     "size": 2068
+    },
+    "legacy": {
+     "handler": "getIE",
+     "kind": "zeroed",
+     "size": 2068
+    }
+   }
+  },
+  "87": {
+   "handler": "getBTCoexMode",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getBTCoexMode",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getBTCoexMode",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "88": {
+   "handler": "getWoWTest",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getWoWTest",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getWoWTest",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "103": {
+   "handler": "getCurrentNetwork",
+   "kind": "reqlen",
+   "size": 1164,
+   "paths": {
+    "client": {
+     "handler": "getCurrentNetwork",
+     "kind": "reqlen",
+     "size": 1164
+    },
+    "legacy": {
+     "handler": "getCurrentNetwork",
+     "kind": "zeroed",
+     "size": 1164
+    }
+   }
+  },
+  "106": {
+   "handler": "getRSSIBounds",
+   "kind": "reqlen",
+   "size": 16,
+   "paths": {
+    "client": {
+     "handler": "getRSSIBounds",
+     "kind": "reqlen",
+     "size": 16
+    }
+   }
+  },
+  "108": {
+   "handler": "getTXChainPower",
+   "kind": "zeroed",
+   "size": 88,
+   "paths": {
+    "legacy": {
+     "handler": "getTXChainPower",
+     "kind": "zeroed",
+     "size": 88
+    }
+   }
+  },
+  "109": {
+   "handler": "getCDDMode",
+   "kind": "zeroed",
+   "size": 12,
+   "paths": {
+    "legacy": {
+     "handler": "getCDDMode",
+     "kind": "zeroed",
+     "size": 12
+    }
+   }
+  },
+  "111": {
+   "handler": "getThermalThrottling",
+   "kind": "zeroed",
+   "size": 24,
+   "paths": {
+    "legacy": {
+     "handler": "getThermalThrottling",
+     "kind": "zeroed",
+     "size": 24
+    }
+   }
+  },
+  "112": {
+   "handler": "getFactoryMode",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "legacy": {
+     "handler": "getFactoryMode",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "115": {
+   "handler": "getPowerDebugInfo",
+   "kind": "reqlen",
+   "size": 1288,
+   "paths": {
+    "client": {
+     "handler": "getPowerDebugInfo",
+     "kind": "reqlen",
+     "size": 1288
+    },
+    "legacy": {
+     "handler": "getPowerDebugInfo",
+     "kind": "zeroed",
+     "size": 1288
+    }
+   }
+  },
+  "156": {
+   "handler": "getLinkChangedEventData",
+   "kind": "reqlen",
+   "size": 32,
+   "paths": {
+    "client": {
+     "handler": "getLinkChangedEventData",
+     "kind": "reqlen",
+     "size": 32
+    },
+    "legacy": {
+     "handler": "getLinkChangedEventData",
+     "kind": "copy",
+     "size": 32
+    }
+   }
+  },
+  "166": {
+   "handler": "getBeaconPeriod",
+   "kind": "reqlen",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getBeaconPeriod",
+     "kind": "reqlen",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getBeaconPeriod",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "169": {
+   "handler": "getACLPolicy",
+   "kind": "reqlen",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getACLPolicy",
+     "kind": "reqlen",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getACLPolicy",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "173": {
+   "handler": "getACLList",
+   "kind": "reqlen",
+   "size": 776,
+   "paths": {
+    "client": {
+     "handler": "getACLList",
+     "kind": "reqlen",
+     "size": 776
+    },
+    "legacy": {
+     "handler": "getACLList",
+     "kind": "zeroed",
+     "size": 776
+    }
+   }
+  },
+  "174": {
+   "handler": "getChainAck",
+   "kind": "reqlen",
+   "size": 24,
+   "paths": {
+    "client": {
+     "handler": "getChainAck",
+     "kind": "reqlen",
+     "size": 24
+    },
+    "legacy": {
+     "handler": "getChainAck",
+     "kind": "zeroed",
+     "size": 24
+    }
+   }
+  },
+  "175": {
+   "handler": "getDesense",
+   "kind": "reqlen",
+   "size": 16,
+   "paths": {
+    "client": {
+     "handler": "getDesense",
+     "kind": "reqlen",
+     "size": 16
+    },
+    "legacy": {
+     "handler": "getDesense",
+     "kind": "zeroed",
+     "size": 16
+    }
+   }
+  },
+  "176": {
+   "handler": "getOffloadScanning",
+   "kind": "reqlen",
+   "size": 5484,
+   "paths": {
+    "client": {
+     "handler": "getOffloadScanning",
+     "kind": "reqlen",
+     "size": 5484
+    },
+    "legacy": {
+     "handler": "getOffloadScanning",
+     "kind": "zeroed",
+     "size": 5484
+    }
+   }
+  },
+  "177": {
+   "handler": "getOffloadRSN",
+   "kind": "reqlen",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getOffloadRSN",
+     "kind": "reqlen",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getOffloadRSN",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "178": {
+   "handler": "getOffloadCountryCode",
+   "kind": "reqlen",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getOffloadCountryCode",
+     "kind": "reqlen",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getOffloadCountryCode",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "179": {
+   "handler": "getOffloadKeepAliveL2",
+   "kind": "reqlen",
+   "size": 12,
+   "paths": {
+    "client": {
+     "handler": "getOffloadKeepAliveL2",
+     "kind": "reqlen",
+     "size": 12
+    },
+    "legacy": {
+     "handler": "getOffloadKeepAliveL2",
+     "kind": "zeroed",
+     "size": 12
+    }
+   }
+  },
+  "180": {
+   "handler": "getOffloadArpNdp",
+   "kind": "reqlen",
+   "size": 28,
+   "paths": {
+    "client": {
+     "handler": "getOffloadArpNdp",
+     "kind": "reqlen",
+     "size": 28
+    },
+    "legacy": {
+     "handler": "getOffloadArpNdp",
+     "kind": "zeroed",
+     "size": 28
+    }
+   }
+  },
+  "181": {
+   "handler": "getVHTMCSIndexSet",
+   "kind": "reqlen",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getVHTMCSIndexSet",
+     "kind": "reqlen",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getVHTMCSIndexSet",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "182": {
+   "handler": "getDWDS",
+   "kind": "reqlen",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getDWDS",
+     "kind": "reqlen",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getDWDS",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "183": {
+   "handler": "getInterruptStats",
+   "kind": "reqlen",
+   "size": 9232,
+   "paths": {
+    "client": {
+     "handler": "getInterruptStats",
+     "kind": "reqlen",
+     "size": 9232
+    },
+    "legacy": {
+     "handler": "getInterruptStats",
+     "kind": "zeroed",
+     "size": 9232
+    }
+   }
+  },
+  "185": {
+   "handler": "getTimerStats",
+   "kind": "reqlen",
+   "size": 11280,
+   "paths": {
+    "client": {
+     "handler": "getTimerStats",
+     "kind": "reqlen",
+     "size": 11280
+    },
+    "legacy": {
+     "handler": "getTimerStats",
+     "kind": "zeroed",
+     "size": 11280
+    }
+   }
+  },
+  "187": {
+   "handler": "getOffloadStats",
+   "kind": "reqlen",
+   "size": 10256,
+   "paths": {
+    "client": {
+     "handler": "getOffloadStats",
+     "kind": "reqlen",
+     "size": 10256
+    },
+    "legacy": {
+     "handler": "getOffloadStats",
+     "kind": "zeroed",
+     "size": 10256
+    }
+   }
+  },
+  "189": {
+   "handler": "getOffloadBeacons",
+   "kind": "reqlen",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getOffloadBeacons",
+     "kind": "reqlen",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getOffloadBeacons",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "190": {
+   "handler": "getRoaming",
+   "kind": "reqlen",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getRoaming",
+     "kind": "reqlen",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getRoaming",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "191": {
+   "handler": "getOffloadArp",
+   "kind": "reqlen",
+   "size": 24,
+   "paths": {
+    "client": {
+     "handler": "getOffloadArp",
+     "kind": "reqlen",
+     "size": 24
+    },
+    "legacy": {
+     "handler": "getOffloadArp",
+     "kind": "zeroed",
+     "size": 24
+    }
+   }
+  },
+  "192": {
+   "handler": "getOffloadNdp",
+   "kind": "reqlen",
+   "size": 72,
+   "paths": {
+    "client": {
+     "handler": "getOffloadNdp",
+     "kind": "reqlen",
+     "size": 72
+    },
+    "legacy": {
+     "handler": "getOffloadNdp",
+     "kind": "zeroed",
+     "size": 72
+    }
+   }
+  },
+  "193": {
+   "handler": "getOffloadScan",
+   "kind": "reqlen",
+   "size": 5404,
+   "paths": {
+    "client": {
+     "handler": "getOffloadScan",
+     "kind": "reqlen",
+     "size": 5404
+    },
+    "legacy": {
+     "handler": "getOffloadScan",
+     "kind": "zeroed",
+     "size": 5404
+    }
+   }
+  },
+  "194": {
+   "handler": "getDesenseLevel",
+   "kind": "reqlen",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getDesenseLevel",
+     "kind": "reqlen",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getDesenseLevel",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "195": {
+   "handler": "getMcsVht",
+   "kind": "reqlen",
+   "size": 20,
+   "paths": {
+    "client": {
+     "handler": "getMcsVht",
+     "kind": "reqlen",
+     "size": 20
+    },
+    "legacy": {
+     "handler": "getMcsVht",
+     "kind": "zeroed",
+     "size": 20
+    }
+   }
+  },
+  "196": {
+   "handler": "getTxNss",
+   "kind": "reqlen",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getTxNss",
+     "kind": "reqlen",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getTxNss",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "200": {
+   "handler": "getGASResults",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getGASResults",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getGASResults",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "207": {
+   "handler": "getChannelInfo",
+   "kind": "reqlen",
+   "size": 10016,
+   "paths": {
+    "client": {
+     "handler": "getChannelInfo",
+     "kind": "reqlen",
+     "size": 10016
+    },
+    "legacy": {
+     "handler": "getChannelInfo",
+     "kind": "kalloc",
+     "size": 10016
+    }
+   }
+  },
+  "215": {
+   "handler": "getBGScanCacheResults",
+   "kind": "reqlen",
+   "size": 2804,
+   "paths": {
+    "client": {
+     "handler": "getBGScanCacheResults",
+     "kind": "reqlen",
+     "size": 2804
+    },
+    "legacy": {
+     "handler": "getBGScanCacheResults",
+     "kind": "kalloc",
+     "size": 2804
+    }
+   }
+  },
+  "216": {
+   "handler": "getRoamProfile",
+   "kind": "reqlen",
+   "size": 124,
+   "paths": {
+    "client": {
+     "handler": "getRoamProfile",
+     "kind": "reqlen",
+     "size": 124
+    },
+    "legacy": {
+     "handler": "getRoamProfile",
+     "kind": "zeroed",
+     "size": 124
+    }
+   }
+  },
+  "221": {
+   "handler": "getBTCoexProfiles",
+   "kind": "reqlen",
+   "size": 572,
+   "paths": {
+    "client": {
+     "handler": "getBTCoexProfiles",
+     "kind": "reqlen",
+     "size": 572
+    },
+    "legacy": {
+     "handler": "getBTCoexProfiles",
+     "kind": "zeroed",
+     "size": 572
+    }
+   }
+  },
+  "222": {
+   "handler": "getBTCoexConfig",
+   "kind": "reqlen",
+   "size": 20,
+   "paths": {
+    "client": {
+     "handler": "getBTCoexConfig",
+     "kind": "reqlen",
+     "size": 20
+    },
+    "legacy": {
+     "handler": "getBTCoexConfig",
+     "kind": "zeroed",
+     "size": 20
+    }
+   }
+  },
+  "228": {
+   "handler": "getDbgGuardTime",
+   "kind": "reqlen",
+   "size": 12,
+   "paths": {
+    "client": {
+     "handler": "getDbgGuardTime",
+     "kind": "reqlen",
+     "size": 12
+    },
+    "legacy": {
+     "handler": "getDbgGuardTime",
+     "kind": "zeroed",
+     "size": 12
+    }
+   }
+  },
+  "230": {
+   "handler": "getLeakyAPStatsMode",
+   "kind": "reqlen",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getLeakyAPStatsMode",
+     "kind": "reqlen",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getLeakyAPStatsMode",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "235": {
+   "handler": "getBTCoexOptions",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getBTCoexOptions",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getBTCoexOptions",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "237": {
+   "handler": "getSupportedChannelsForCountry",
+   "kind": "reqlen",
+   "size": 4812,
+   "paths": {
+    "client": {
+     "handler": "getSupportedChannelsForCountry",
+     "kind": "reqlen",
+     "size": 4812
+    },
+    "legacy": {
+     "handler": "getSupportedChannelsForCountry",
+     "kind": "kalloc",
+     "size": 4812
+    }
+   }
+  },
+  "238": {
+   "handler": "getPrivateMAC",
+   "kind": "reqlen",
+   "size": 28,
+   "paths": {
+    "client": {
+     "handler": "getPrivateMAC",
+     "kind": "reqlen",
+     "size": 28
+    },
+    "legacy": {
+     "handler": "getPrivateMAC",
+     "kind": "zeroed",
+     "size": 28
+    }
+   }
+  },
+  "251": {
+   "handler": "getTKOParams",
+   "kind": "reqlen",
+   "size": 28,
+   "paths": {
+    "client": {
+     "handler": "getTKOParams",
+     "kind": "reqlen",
+     "size": 28
+    },
+    "legacy": {
+     "handler": "getTKOParams",
+     "kind": "zeroed",
+     "size": 28
+    }
+   }
+  },
+  "252": {
+   "handler": "getTKODump",
+   "kind": "reqlen",
+   "size": 504,
+   "paths": {
+    "client": {
+     "handler": "getTKODump",
+     "kind": "reqlen",
+     "size": 504
+    },
+    "legacy": {
+     "handler": "getTKODump",
+     "kind": "zeroed",
+     "size": 504
+    }
+   }
+  },
+  "254": {
+   "handler": "getHwSupportedChannels",
+   "kind": "reqlen",
+   "size": 4824,
+   "paths": {
+    "client": {
+     "handler": "getHwSupportedChannels",
+     "kind": "reqlen",
+     "size": 4824
+    },
+    "legacy": {
+     "handler": "getHwSupportedChannels",
+     "kind": "kalloc",
+     "size": 4824
+    }
+   }
+  },
+  "255": {
+   "handler": "getUCMCoexProfile",
+   "kind": "reqlen",
+   "size": 56,
+   "paths": {
+    "client": {
+     "handler": "getUCMCoexProfile",
+     "kind": "reqlen",
+     "size": 56
+    },
+    "legacy": {
+     "handler": "getUCMCoexProfile",
+     "kind": "zeroed",
+     "size": 56
+    }
+   }
+  },
+  "256": {
+   "handler": "getUCMCoexProfileActive",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getUCMCoexProfileActive",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getUCMCoexProfileActive",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "257": {
+   "handler": "getTrapInfo",
+   "kind": "reqlen",
+   "size": 528,
+   "paths": {
+    "client": {
+     "handler": "getTrapInfo",
+     "kind": "reqlen",
+     "size": 528
+    },
+    "legacy": {
+     "handler": "getTrapInfo",
+     "kind": "copy",
+     "size": 528
+    }
+   }
+  },
+  "258": {
+   "handler": "getThermalIndex",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getThermalIndex",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getThermalIndex",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "259": {
+   "handler": "getMaxSupportedNSSForAssociatedAP",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getMaxSupportedNSSForAssociatedAP",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getMaxSupportedNSSForAssociatedAP",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "260": {
+   "handler": "get2GChainDisable",
+   "kind": "reqlen",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "get2GChainDisable",
+     "kind": "reqlen",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "get2GChainDisable",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "261": {
+   "handler": "getPowerBudget",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getPowerBudget",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getPowerBudget",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "264": {
+   "handler": "getScanBackoffReport",
+   "kind": "reqlen",
+   "size": 16,
+   "paths": {
+    "client": {
+     "handler": "getScanBackoffReport",
+     "kind": "reqlen",
+     "size": 16
+    },
+    "legacy": {
+     "handler": "getScanBackoffReport",
+     "kind": "zeroed",
+     "size": 16
+    }
+   }
+  },
+  "265": {
+   "handler": "getOffloadTcpkaEnable",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getOffloadTcpkaEnable",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getOffloadTcpkaEnable",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "267": {
+   "handler": "getScansSuppressed",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getScansSuppressed",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getScansSuppressed",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "336": {
+   "handler": "getHostApModeHidden",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getHostApModeHidden",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getHostApModeHidden",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "337": {
+   "handler": "getLQMConfig",
+   "kind": "reqlen",
+   "size": 36,
+   "paths": {
+    "client": {
+     "handler": "getLQMConfig",
+     "kind": "reqlen",
+     "size": 36
+    },
+    "legacy": {
+     "handler": "getLQMConfig",
+     "kind": "zeroed",
+     "size": 36
+    }
+   }
+  },
+  "339": {
+   "handler": "getTrapCrashTracerMiniDump",
+   "kind": "reqlen",
+   "size": 102404,
+   "paths": {
+    "client": {
+     "handler": "getTrapCrashTracerMiniDump",
+     "kind": "reqlen",
+     "size": 102404
+    },
+    "legacy": {
+     "handler": "getTrapCrashTracerMiniDump",
+     "kind": "kalloc",
+     "size": 102404
+    }
+   }
+  },
+  "346": {
+   "handler": "getBeaconInfo",
+   "kind": "reqlen",
+   "size": 1032,
+   "paths": {
+    "client": {
+     "handler": "getBeaconInfo",
+     "kind": "reqlen",
+     "size": 1032
+    },
+    "legacy": {
+     "handler": "getBeaconInfo",
+     "kind": "zeroed",
+     "size": 1032
+    }
+   }
+  },
+  "347": {
+   "handler": "getSoftAPParams",
+   "kind": "reqlen",
+   "size": 28,
+   "paths": {
+    "client": {
+     "handler": "getSoftAPParams",
+     "kind": "reqlen",
+     "size": 28
+    },
+    "legacy": {
+     "handler": "getSoftAPParams",
+     "kind": "zeroed",
+     "size": 28
+    }
+   }
+  },
+  "348": {
+   "handler": "getChipPowerRange",
+   "kind": "reqlen",
+   "size": 52,
+   "paths": {
+    "client": {
+     "handler": "getChipPowerRange",
+     "kind": "reqlen",
+     "size": 52
+    },
+    "legacy": {
+     "handler": "getChipPowerRange",
+     "kind": "zeroed",
+     "size": 52
+    }
+   }
+  },
+  "350": {
+   "handler": "getSoftAPStats",
+   "kind": "reqlen",
+   "size": 88,
+   "paths": {
+    "client": {
+     "handler": "getSoftAPStats",
+     "kind": "reqlen",
+     "size": 88
+    },
+    "legacy": {
+     "handler": "getSoftAPStats",
+     "kind": "zeroed",
+     "size": 88
+    }
+   }
+  },
+  "353": {
+   "handler": "getNSS",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getNSS",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getNSS",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "359": {
+   "handler": "getHwMacAddr",
+   "kind": "reqlen",
+   "size": 12,
+   "paths": {
+    "client": {
+     "handler": "getHwMacAddr",
+     "kind": "reqlen",
+     "size": 12
+    },
+    "legacy": {
+     "handler": "getHwMacAddr",
+     "kind": "zeroed",
+     "size": 12
+    }
+   }
+  },
+  "361": {
+   "handler": "getHEMCSIndexSet",
+   "kind": "reqlen",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getHEMCSIndexSet",
+     "kind": "reqlen",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getHEMCSIndexSet",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "362": {
+   "handler": "getChipDiags",
+   "kind": "reqlen",
+   "size": 4,
+   "paths": {
+    "client": {
+     "handler": "getChipDiags",
+     "kind": "reqlen",
+     "size": 4
+    },
+    "legacy": {
+     "handler": "getChipDiags",
+     "kind": "zeroed",
+     "size": 4
+    }
+   }
+  },
+  "375": {
+   "handler": "getMimoStatus",
+   "kind": "reqlen",
+   "size": 10,
+   "paths": {
+    "client": {
+     "handler": "getMimoStatus",
+     "kind": "reqlen",
+     "size": 10
+    },
+    "legacy": {
+     "handler": "getMimoStatus",
+     "kind": "zeroed",
+     "size": 10
+    }
+   }
+  },
+  "376": {
+   "handler": "getCurPmk",
+   "kind": "reqlen",
+   "size": 92,
+   "paths": {
+    "client": {
+     "handler": "getCurPmk",
+     "kind": "reqlen",
+     "size": 92
+    },
+    "legacy": {
+     "handler": "getCurPmk",
+     "kind": "zeroed",
+     "size": 92
+    }
+   }
+  },
+  "377": {
+   "handler": "getDynSARDet",
+   "kind": "reqlen",
+   "size": 11544,
+   "paths": {
+    "client": {
+     "handler": "getDynSARDet",
+     "kind": "reqlen",
+     "size": 11544
+    },
+    "legacy": {
+     "handler": "getDynSARDet",
+     "kind": "kalloc",
+     "size": 11544
+    }
+   }
+  },
+  "387": {
+   "handler": "getColocatedNetworkScopeID",
+   "kind": "zeroed",
+   "size": 48,
+   "paths": {
+    "client": {
+     "handler": "getColocatedNetworkScopeID",
+     "kind": "zeroed",
+     "size": 48
+    },
+    "legacy": {
+     "handler": "getColocatedNetworkScopeID",
+     "kind": "zeroed",
+     "size": 48
+    }
+   }
+  },
+  "390": {
+   "handler": "getBeaconScanCache",
+   "kind": "frame",
+   "size": 16,
+   "paths": {
+    "client": {
+     "handler": "getBeaconScanCache",
+     "kind": "frame",
+     "size": 16
+    }
+   }
+  },
+  "393": {
+   "handler": "getCCA",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getCCA",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getCCA",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "397": {
+   "handler": "getRxRate",
+   "kind": "zeroed",
+   "size": 24,
+   "paths": {
+    "client": {
+     "handler": "getRxRate",
+     "kind": "zeroed",
+     "size": 24
+    },
+    "legacy": {
+     "handler": "getRxRate",
+     "kind": "zeroed",
+     "size": 24
+    }
+   }
+  },
+  "406": {
+   "handler": "getTimesyncInfo",
+   "kind": "reqlen",
+   "size": 256,
+   "paths": {
+    "client": {
+     "handler": "getTimesyncInfo",
+     "kind": "reqlen",
+     "size": 256
+    }
+   }
+  },
+  "423": {
+   "handler": "getCountryBandSupport",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "getCountryBandSupport",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "getCountryBandSupport",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  }
+ },
+ "set": {
+  "1": {
+   "handler": "setSSID",
+   "kind": "zeroed",
+   "size": 40,
+   "paths": {
+    "client": {
+     "handler": "setSSID",
+     "kind": "zeroed",
+     "size": 40
+    },
+    "legacy": {
+     "handler": "setSSID",
+     "kind": "zeroed",
+     "size": 40
+    }
+   }
+  },
+  "2": {
+   "handler": "setAuthType",
+   "kind": "reqlen",
+   "size": 16,
+   "paths": {
+    "client": {
+     "handler": "setAuthType",
+     "kind": "reqlen",
+     "size": 16
+    },
+    "legacy": {
+     "handler": "setAuthType",
+     "kind": "zeroed",
+     "size": 16
+    }
+   }
+  },
+  "3": {
+   "handler": "setCipherKey",
+   "kind": "reqlen",
+   "size": 148,
+   "paths": {
+    "client": {
+     "handler": "setCipherKey",
+     "kind": "reqlen",
+     "size": 148
+    },
+    "legacy": {
+     "handler": "setCipherKey",
+     "kind": "zeroed",
+     "size": 148
+    }
+   }
+  },
+  "4": {
+   "handler": "setChannel",
+   "kind": "zeroed",
+   "size": 16,
+   "paths": {
+    "client": {
+     "handler": "setChannel",
+     "kind": "userptr",
+     "size": null
+    },
+    "legacy": {
+     "handler": "setChannel",
+     "kind": "zeroed",
+     "size": 16
+    }
+   }
+  },
+  "5": {
+   "handler": "setPowersave",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "setPowersave",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "setPowersave",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "6": {
+   "handler": "setProtMode",
+   "kind": "zeroed",
+   "size": 12,
+   "paths": {
+    "legacy": {
+     "handler": "setProtMode",
+     "kind": "zeroed",
+     "size": 12
+    }
+   }
+  },
+  "7": {
+   "handler": "setTxPower",
+   "kind": "reqlen",
+   "size": 12,
+   "paths": {
+    "client": {
+     "handler": "setTxPower",
+     "kind": "reqlen",
+     "size": 12
+    },
+    "legacy": {
+     "handler": "setTxPower",
+     "kind": "zeroed",
+     "size": 12
+    }
+   }
+  },
+  "8": {
+   "handler": "setRate",
+   "kind": "zeroed",
+   "size": 24,
+   "paths": {
+    "client": {
+     "handler": "setRate",
+     "kind": "zeroed",
+     "size": 24
+    },
+    "legacy": {
+     "handler": "setRate",
+     "kind": "zeroed",
+     "size": 24
+    }
+   }
+  },
+  "9": {
+   "handler": "setBSSID",
+   "kind": "reqlen",
+   "size": 12,
+   "paths": {
+    "client": {
+     "handler": "setBSSID",
+     "kind": "reqlen",
+     "size": 12
+    },
+    "legacy": {
+     "handler": "setBSSID",
+     "kind": "zeroed",
+     "size": 12
+    }
+   }
+  },
+  "14": {
+   "handler": "setPhyMode",
+   "kind": "zeroed",
+   "size": 12,
+   "paths": {
+    "client": {
+     "handler": "setPhyMode",
+     "kind": "zeroed",
+     "size": 12
+    },
+    "legacy": {
+     "handler": "setPhyMode",
+     "kind": "zeroed",
+     "size": 12
+    }
+   }
+  },
+  "18": {
+   "handler": "setIntMit",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "setIntMit",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "setIntMit",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "19": {
+   "handler": "setPower",
+   "kind": "reqlen",
+   "size": 24,
+   "paths": {
+    "client": {
+     "handler": "setPower",
+     "kind": "reqlen",
+     "size": 24
+    },
+    "legacy": {
+     "handler": "setPower",
+     "kind": "zeroed",
+     "size": 56
+    }
+   }
+  },
+  "20": {
+   "handler": "setAssociateRequest",
+   "kind": "zeroed",
+   "size": 592,
+   "paths": {
+    "client": {
+     "handler": "setAssociateRequest",
+     "kind": "userptr",
+     "size": null
+    },
+    "legacy": {
+     "handler": "setAssociateRequest",
+     "kind": "zeroed",
+     "size": 592
+    }
+   }
+  },
+  "22": {
+   "handler": "setDisassociate",
+   "kind": "none",
+   "size": 0,
+   "paths": {
+    "client": {
+     "handler": "setDisassociate",
+     "kind": "userptr",
+     "size": null
+    },
+    "legacy": {
+     "handler": "setDisassociate",
+     "kind": "zeroed",
+     "size": 16
+    }
+   }
+  },
+  "24": {
+   "handler": "setIBSS_Or_HostAP_Mode",
+   "kind": "none",
+   "size": 0,
+   "paths": {
+    "client": {
+     "handler": "setIBSS_Or_HostAP_Mode",
+     "kind": "reqlen",
+     "size": 1500
+    },
+    "legacy": {
+     "handler": "setIBSS_Or_HostAP_Mode",
+     "kind": "zeroed",
+     "size": 1500
+    }
+   }
+  },
+  "25": {
+   "handler": "setIBSS_Or_HostAP_Mode",
+   "kind": "none",
+   "size": 0,
+   "paths": {
+    "client": {
+     "handler": "setIBSS_Or_HostAP_Mode",
+     "kind": "none",
+     "size": 0
+    },
+    "legacy": {
+     "handler": "setIBSS_Or_HostAP_Mode",
+     "kind": "none",
+     "size": 0
+    }
+   }
+  },
+  "26": {
+   "handler": "setApMode",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "setApMode",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "setApMode",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "28": {
+   "handler": "setLocale",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "setLocale",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "setLocale",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "29": {
+   "handler": "setDeauth",
+   "kind": "reqlen",
+   "size": 16,
+   "paths": {
+    "client": {
+     "handler": "setDeauth",
+     "kind": "reqlen",
+     "size": 16
+    },
+    "legacy": {
+     "handler": "setDeauth",
+     "kind": "zeroed",
+     "size": 16
+    }
+   }
+  },
+  "30": {
+   "handler": "setCounterMeasures",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "setCounterMeasures",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "setCounterMeasures",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "31": {
+   "handler": "setFragThreshold",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "setFragThreshold",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "setFragThreshold",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "32": {
+   "handler": "setRateSet",
+   "kind": "reqlen",
+   "size": 188,
+   "paths": {
+    "client": {
+     "handler": "setRateSet",
+     "kind": "reqlen",
+     "size": 188
+    },
+    "legacy": {
+     "handler": "setRateSet",
+     "kind": "zeroed",
+     "size": 188
+    }
+   }
+  },
+  "33": {
+   "handler": "setShortSlot",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "legacy": {
+     "handler": "setShortSlot",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "34": {
+   "handler": "setMulticastRate",
+   "kind": "zeroed",
+   "size": 24,
+   "paths": {
+    "client": {
+     "handler": "setMulticastRate",
+     "kind": "zeroed",
+     "size": 24
+    },
+    "legacy": {
+     "handler": "setMulticastRate",
+     "kind": "zeroed",
+     "size": 24
+    }
+   }
+  },
+  "36": {
+   "handler": "setRetryLimit",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "setRetryLimit",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "setRetryLimit",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "37": {
+   "handler": "setAntenna",
+   "kind": "zeroed",
+   "size": 24,
+   "paths": {
+    "legacy": {
+     "handler": "setAntenna",
+     "kind": "zeroed",
+     "size": 24
+    }
+   }
+  },
+  "39": {
+   "handler": "setAntennaDiversity",
+   "kind": "zeroed",
+   "size": 24,
+   "paths": {
+    "legacy": {
+     "handler": "setAntennaDiversity",
+     "kind": "zeroed",
+     "size": 24
+    }
+   }
+  },
+  "41": {
+   "handler": "setDTIMInt",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "setDTIMInt",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "setDTIMInt",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "46": {
+   "handler": "setRSN_IE",
+   "kind": "reqlen",
+   "size": 264,
+   "paths": {
+    "client": {
+     "handler": "setRSN_IE",
+     "kind": "reqlen",
+     "size": 264
+    },
+    "legacy": {
+     "handler": "setRSN_IE",
+     "kind": "zeroed",
+     "size": 264
+    }
+   }
+  },
+  "47": {
+   "handler": "setBackgroundScan",
+   "kind": "kalloc",
+   "size": 5456,
+   "paths": {
+    "client": {
+     "handler": "setBackgroundScan",
+     "kind": "reqlen",
+     "size": 6980
+    },
+    "legacy": {
+     "handler": "setBackgroundScan",
+     "kind": "kalloc",
+     "size": 5456
+    }
+   }
+  },
+  "51": {
+   "handler": "setCountryCode",
+   "kind": "reqlen",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "setCountryCode",
+     "kind": "reqlen",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "setCountryCode",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "55": {
+   "handler": "setGuardInterval",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "setGuardInterval",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "setGuardInterval",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "57": {
+   "handler": "setMCS",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "setMCS",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "setMCS",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "58": {
+   "handler": "setRIFS",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "setRIFS",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "setRIFS",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "59": {
+   "handler": "setLDPC",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "setLDPC",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "setLDPC",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "60": {
+   "handler": "setMSDU",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "setMSDU",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "setMSDU",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "61": {
+   "handler": "setMPDU",
+   "kind": "zeroed",
+   "size": 12,
+   "paths": {
+    "legacy": {
+     "handler": "setMPDU",
+     "kind": "zeroed",
+     "size": 12
+    }
+   }
+  },
+  "62": {
+   "handler": "setBlockAck",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "legacy": {
+     "handler": "setBlockAck",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "63": {
+   "handler": "setPLS",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "legacy": {
+     "handler": "setPLS",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "64": {
+   "handler": "setPSMP",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "setPSMP",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "setPSMP",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "65": {
+   "handler": "setPhySubMode",
+   "kind": "zeroed",
+   "size": 16,
+   "paths": {
+    "legacy": {
+     "handler": "setPhySubMode",
+     "kind": "zeroed",
+     "size": 16
+    }
+   }
+  },
+  "66": {
+   "handler": "setMCSIndexSet",
+   "kind": "reqlen",
+   "size": 16,
+   "paths": {
+    "client": {
+     "handler": "setMCSIndexSet",
+     "kind": "reqlen",
+     "size": 16
+    },
+    "legacy": {
+     "handler": "setMCSIndexSet",
+     "kind": "zeroed",
+     "size": 16
+    }
+   }
+  },
+  "69": {
+   "handler": "setWoWParameters",
+   "kind": "reqlen",
+   "size": 15064,
+   "paths": {
+    "client": {
+     "handler": "setWoWParameters",
+     "kind": "reqlen",
+     "size": 15064
+    },
+    "legacy": {
+     "handler": "setWoWParameters",
+     "kind": "kalloc",
+     "size": 15064
+    }
+   }
+  },
+  "71": {
+   "handler": "set40MhzIntolerant",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "set40MhzIntolerant",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "set40MhzIntolerant",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "74": {
+   "handler": "setSTA_Authorize",
+   "kind": "reqlen",
+   "size": 20,
+   "paths": {
+    "client": {
+     "handler": "setSTA_Authorize",
+     "kind": "reqlen",
+     "size": 20
+    },
+    "legacy": {
+     "handler": "setSTA_Authorize",
+     "kind": "zeroed",
+     "size": 20
+    }
+   }
+  },
+  "75": {
+   "handler": "setSTA_Dissasociate",
+   "kind": "reqlen",
+   "size": 16,
+   "paths": {
+    "client": {
+     "handler": "setSTA_Dissasociate",
+     "kind": "reqlen",
+     "size": 16
+    }
+   }
+  },
+  "76": {
+   "handler": "setSTA_Deauth",
+   "kind": "reqlen",
+   "size": 16,
+   "paths": {
+    "client": {
+     "handler": "setSTA_Deauth",
+     "kind": "reqlen",
+     "size": 16
+    },
+    "legacy": {
+     "handler": "setSTA_DissasociateOrDeauth",
+     "kind": "zeroed",
+     "size": 16
+    }
+   }
+  },
+  "77": {
+   "handler": "setRSN_Conf",
+   "kind": "reqlen",
+   "size": 164,
+   "paths": {
+    "client": {
+     "handler": "setRSN_Conf",
+     "kind": "reqlen",
+     "size": 164
+    },
+    "legacy": {
+     "handler": "setRSN_Conf",
+     "kind": "zeroed",
+     "size": 164
+    }
+   }
+  },
+  "80": {
+   "handler": "setRoamThresh",
+   "kind": "reqlen",
+   "size": 12,
+   "paths": {
+    "client": {
+     "handler": "setRoamThresh",
+     "kind": "reqlen",
+     "size": 12
+    },
+    "legacy": {
+     "handler": "setRoamThresh",
+     "kind": "zeroed",
+     "size": 12
+    }
+   }
+  },
+  "81": {
+   "handler": "setVendorDebugFlags",
+   "kind": "reqlen",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "setVendorDebugFlags",
+     "kind": "reqlen",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "setVendorDebugFlags",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "84": {
+   "handler": "setLinkQualEventParams",
+   "kind": "zeroed",
+   "size": 20,
+   "paths": {
+    "legacy": {
+     "handler": "setLinkQualEventParams",
+     "kind": "zeroed",
+     "size": 20
+    }
+   }
+  },
+  "85": {
+   "handler": "setIE",
+   "kind": "reqlen",
+   "size": 2068,
+   "paths": {
+    "client": {
+     "handler": "setIE",
+     "kind": "reqlen",
+     "size": 2068
+    },
+    "legacy": {
+     "handler": "setIE",
+     "kind": "zeroed",
+     "size": 2068
+    }
+   }
+  },
+  "87": {
+   "handler": "setBTCoexMode",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "setBTCoexMode",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "setBTCoexMode",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "88": {
+   "handler": "setWoWTest",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "setWoWTest",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "setWoWTest",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "90": {
+   "handler": "setScanCacheClear",
+   "kind": "none",
+   "size": 0,
+   "paths": {
+    "client": {
+     "handler": "setScanCacheClear",
+     "kind": "none",
+     "size": 0
+    },
+    "legacy": {
+     "handler": "setScanCacheClear",
+     "kind": "none",
+     "size": 0
+    }
+   }
+  },
+  "94": {
+   "handler": "setVirtualInterfaceCreate",
+   "kind": "reqlen",
+   "size": 32,
+   "paths": {
+    "client": {
+     "handler": "setVirtualInterfaceCreate",
+     "kind": "reqlen",
+     "size": 32
+    },
+    "legacy": {
+     "handler": "setVirtualInterfaceCreate",
+     "kind": "zeroed",
+     "size": 32
+    }
+   }
+  },
+  "95": {
+   "handler": "setVirtualInterfaceDelete",
+   "kind": "reqlen",
+   "size": 20,
+   "paths": {
+    "client": {
+     "handler": "setVirtualInterfaceDelete",
+     "kind": "reqlen",
+     "size": 20
+    },
+    "legacy": {
+     "handler": "setVirtualInterfaceDelete",
+     "kind": "zeroed",
+     "size": 20
+    }
+   }
+  },
+  "107": {
+   "handler": "setRoam",
+   "kind": "reqlen",
+   "size": 20,
+   "paths": {
+    "client": {
+     "handler": "setRoam",
+     "kind": "reqlen",
+     "size": 20
+    },
+    "legacy": {
+     "handler": "setRoam",
+     "kind": "zeroed",
+     "size": 20
+    }
+   }
+  },
+  "108": {
+   "handler": "setTXChainPower",
+   "kind": "zeroed",
+   "size": 24,
+   "paths": {
+    "legacy": {
+     "handler": "setTXChainPower",
+     "kind": "zeroed",
+     "size": 24
+    }
+   }
+  },
+  "109": {
+   "handler": "setCDDMode",
+   "kind": "zeroed",
+   "size": 12,
+   "paths": {
+    "legacy": {
+     "handler": "setCDDMode",
+     "kind": "zeroed",
+     "size": 12
+    }
+   }
+  },
+  "111": {
+   "handler": "setThermalThrottling",
+   "kind": "zeroed",
+   "size": 24,
+   "paths": {
+    "legacy": {
+     "handler": "setThermalThrottling",
+     "kind": "zeroed",
+     "size": 24
+    }
+   }
+  },
+  "112": {
+   "handler": "setFactoryMode",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "legacy": {
+     "handler": "setFactoryMode",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "113": {
+   "handler": "setReassociate",
+   "kind": "none",
+   "size": 0,
+   "paths": {
+    "client": {
+     "handler": "setReassociate",
+     "kind": "none",
+     "size": 0
+    },
+    "legacy": {
+     "handler": "setReassociate",
+     "kind": "none",
+     "size": 0
+    }
+   }
+  },
+  "157": {
+   "handler": "setDebugInfo",
+   "kind": "reqlen",
+   "size": 245192,
+   "paths": {
+    "client": {
+     "handler": "setDebugInfo",
+     "kind": "reqlen",
+     "size": 245192
+    },
+    "legacy": {
+     "handler": "setDebugInfo",
+     "kind": "kalloc",
+     "size": 245216
+    }
+   }
+  },
+  "169": {
+   "handler": "setACLPolicy",
+   "kind": "reqlen",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "setACLPolicy",
+     "kind": "reqlen",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "setACLPolicy",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "170": {
+   "handler": "setACLAdd",
+   "kind": "reqlen",
+   "size": 776,
+   "paths": {
+    "client": {
+     "handler": "setACLAdd",
+     "kind": "reqlen",
+     "size": 776
+    },
+    "legacy": {
+     "handler": "setACLAdd",
+     "kind": "zeroed",
+     "size": 776
+    }
+   }
+  },
+  "171": {
+   "handler": "setACLRemove",
+   "kind": "reqlen",
+   "size": 776,
+   "paths": {
+    "client": {
+     "handler": "setACLRemove",
+     "kind": "reqlen",
+     "size": 776
+    },
+    "legacy": {
+     "handler": "setACLRemove",
+     "kind": "zeroed",
+     "size": 776
+    }
+   }
+  },
+  "172": {
+   "handler": "setACLFlush",
+   "kind": "none",
+   "size": 0,
+   "paths": {
+    "client": {
+     "handler": "setACLFlush",
+     "kind": "none",
+     "size": 0
+    },
+    "legacy": {
+     "handler": "setACLFlush",
+     "kind": "none",
+     "size": 0
+    }
+   }
+  },
+  "174": {
+   "handler": "setChainAck",
+   "kind": "reqlen",
+   "size": 24,
+   "paths": {
+    "client": {
+     "handler": "setChainAck",
+     "kind": "reqlen",
+     "size": 24
+    },
+    "legacy": {
+     "handler": "setChainAck",
+     "kind": "zeroed",
+     "size": 24
+    }
+   }
+  },
+  "175": {
+   "handler": "setDesense",
+   "kind": "reqlen",
+   "size": 16,
+   "paths": {
+    "client": {
+     "handler": "setDesense",
+     "kind": "reqlen",
+     "size": 16
+    },
+    "legacy": {
+     "handler": "setDesense",
+     "kind": "zeroed",
+     "size": 16
+    }
+   }
+  },
+  "176": {
+   "handler": "setOffloadScanning",
+   "kind": "reqlen",
+   "size": 5484,
+   "paths": {
+    "client": {
+     "handler": "setOffloadScanning",
+     "kind": "reqlen",
+     "size": 5484
+    },
+    "legacy": {
+     "handler": "setOffloadScanning",
+     "kind": "zeroed",
+     "size": 5484
+    }
+   }
+  },
+  "177": {
+   "handler": "setOffloadRSN",
+   "kind": "reqlen",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "setOffloadRSN",
+     "kind": "reqlen",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "setOffloadRSN",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "178": {
+   "handler": "setOffloadCountryCode",
+   "kind": "reqlen",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "setOffloadCountryCode",
+     "kind": "reqlen",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "setOffloadCountryCode",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "179": {
+   "handler": "setOffloadKeepAliveL2",
+   "kind": "reqlen",
+   "size": 12,
+   "paths": {
+    "client": {
+     "handler": "setOffloadKeepAliveL2",
+     "kind": "reqlen",
+     "size": 12
+    },
+    "legacy": {
+     "handler": "setOffloadKeepAliveL2",
+     "kind": "zeroed",
+     "size": 12
+    }
+   }
+  },
+  "180": {
+   "handler": "setOffloadArpNdp",
+   "kind": "reqlen",
+   "size": 28,
+   "paths": {
+    "client": {
+     "handler": "setOffloadArpNdp",
+     "kind": "reqlen",
+     "size": 28
+    },
+    "legacy": {
+     "handler": "setOffloadArpNdp",
+     "kind": "zeroed",
+     "size": 28
+    }
+   }
+  },
+  "182": {
+   "handler": "setDWDS",
+   "kind": "reqlen",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "setDWDS",
+     "kind": "reqlen",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "setDWDS",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "184": {
+   "handler": "setInterruptStatsReset",
+   "kind": "none",
+   "size": 0,
+   "paths": {
+    "client": {
+     "handler": "setInterruptStatsReset",
+     "kind": "none",
+     "size": 0
+    },
+    "legacy": {
+     "handler": "setInterruptStatsReset",
+     "kind": "none",
+     "size": 0
+    }
+   }
+  },
+  "186": {
+   "handler": "setTimerStatsReset",
+   "kind": "none",
+   "size": 0,
+   "paths": {
+    "client": {
+     "handler": "setTimerStatsReset",
+     "kind": "none",
+     "size": 0
+    },
+    "legacy": {
+     "handler": "setTimerStatsReset",
+     "kind": "none",
+     "size": 0
+    }
+   }
+  },
+  "188": {
+   "handler": "setOffloadStatsReset",
+   "kind": "none",
+   "size": 0,
+   "paths": {
+    "client": {
+     "handler": "setOffloadStatsReset",
+     "kind": "none",
+     "size": 0
+    },
+    "legacy": {
+     "handler": "setOffloadStatsReset",
+     "kind": "none",
+     "size": 0
+    }
+   }
+  },
+  "189": {
+   "handler": "setOffloadBeacons",
+   "kind": "reqlen",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "setOffloadBeacons",
+     "kind": "reqlen",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "setOffloadBeacons",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "190": {
+   "handler": "setRoaming",
+   "kind": "reqlen",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "setRoaming",
+     "kind": "reqlen",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "setRoaming",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "191": {
+   "handler": "setOffloadArp",
+   "kind": "reqlen",
+   "size": 24,
+   "paths": {
+    "client": {
+     "handler": "setOffloadArp",
+     "kind": "reqlen",
+     "size": 24
+    },
+    "legacy": {
+     "handler": "setOffloadArp",
+     "kind": "zeroed",
+     "size": 24
+    }
+   }
+  },
+  "192": {
+   "handler": "setOffloadNdp",
+   "kind": "reqlen",
+   "size": 72,
+   "paths": {
+    "client": {
+     "handler": "setOffloadNdp",
+     "kind": "reqlen",
+     "size": 72
+    },
+    "legacy": {
+     "handler": "setOffloadNdp",
+     "kind": "zeroed",
+     "size": 72
+    }
+   }
+  },
+  "193": {
+   "handler": "setOffloadScan",
+   "kind": "reqlen",
+   "size": 5404,
+   "paths": {
+    "client": {
+     "handler": "setOffloadScan",
+     "kind": "reqlen",
+     "size": 5404
+    },
+    "legacy": {
+     "handler": "setOffloadScan",
+     "kind": "zeroed",
+     "size": 5404
+    }
+   }
+  },
+  "194": {
+   "handler": "setDesenseLevel",
+   "kind": "reqlen",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "setDesenseLevel",
+     "kind": "reqlen",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "setDesenseLevel",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "195": {
+   "handler": "setMcsVht",
+   "kind": "reqlen",
+   "size": 20,
+   "paths": {
+    "client": {
+     "handler": "setMcsVht",
+     "kind": "reqlen",
+     "size": 20
+    },
+    "legacy": {
+     "handler": "setMcsVht",
+     "kind": "zeroed",
+     "size": 20
+    }
+   }
+  },
+  "196": {
+   "handler": "setTxNss",
+   "kind": "reqlen",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "setTxNss",
+     "kind": "reqlen",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "setTxNss",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "197": {
+   "handler": "setGASReq",
+   "kind": "reqlen",
+   "size": 1300,
+   "paths": {
+    "client": {
+     "handler": "setGASReq",
+     "kind": "reqlen",
+     "size": 1300
+    },
+    "legacy": {
+     "handler": "setGASReq",
+     "kind": "kalloc",
+     "size": 1300
+    }
+   }
+  },
+  "198": {
+   "handler": "setGASQuery",
+   "kind": "reqlen",
+   "size": 1300,
+   "paths": {
+    "client": {
+     "handler": "setGASQuery",
+     "kind": "reqlen",
+     "size": 1300
+    },
+    "legacy": {
+     "handler": "setGASQuery",
+     "kind": "kalloc",
+     "size": 1300
+    }
+   }
+  },
+  "199": {
+   "handler": "setGASPeer",
+   "kind": "reqlen",
+   "size": 12,
+   "paths": {
+    "client": {
+     "handler": "setGASPeer",
+     "kind": "reqlen",
+     "size": 12
+    },
+    "legacy": {
+     "handler": "setGASPeer",
+     "kind": "kalloc",
+     "size": 12
+    }
+   }
+  },
+  "216": {
+   "handler": "setRoamProfile",
+   "kind": "reqlen",
+   "size": 124,
+   "paths": {
+    "client": {
+     "handler": "setRoamProfile",
+     "kind": "reqlen",
+     "size": 124
+    },
+    "legacy": {
+     "handler": "setRoamProfile",
+     "kind": "zeroed",
+     "size": 124
+    }
+   }
+  },
+  "221": {
+   "handler": "setBTCoexProfiles",
+   "kind": "reqlen",
+   "size": 572,
+   "paths": {
+    "client": {
+     "handler": "setBTCoexProfiles",
+     "kind": "reqlen",
+     "size": 572
+    },
+    "legacy": {
+     "handler": "setBTCoexProfiles",
+     "kind": "zeroed",
+     "size": 572
+    }
+   }
+  },
+  "222": {
+   "handler": "setBTCoexConfig",
+   "kind": "reqlen",
+   "size": 20,
+   "paths": {
+    "client": {
+     "handler": "setBTCoexConfig",
+     "kind": "reqlen",
+     "size": 20
+    },
+    "legacy": {
+     "handler": "setBTCoexConfig",
+     "kind": "zeroed",
+     "size": 20
+    }
+   }
+  },
+  "228": {
+   "handler": "setDbgGuardTime",
+   "kind": "reqlen",
+   "size": 12,
+   "paths": {
+    "client": {
+     "handler": "setDbgGuardTime",
+     "kind": "reqlen",
+     "size": 12
+    },
+    "legacy": {
+     "handler": "setDbgGuardTime",
+     "kind": "zeroed",
+     "size": 12
+    }
+   }
+  },
+  "235": {
+   "handler": "setBTCoexOptions",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "setBTCoexOptions",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "setBTCoexOptions",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "238": {
+   "handler": "setPrivateMAC",
+   "kind": "reqlen",
+   "size": 28,
+   "paths": {
+    "client": {
+     "handler": "setPrivateMAC",
+     "kind": "reqlen",
+     "size": 28
+    },
+    "legacy": {
+     "handler": "setPrivateMAC",
+     "kind": "zeroed",
+     "size": 28
+    }
+   }
+  },
+  "239": {
+   "handler": "setResetChip",
+   "kind": "reqlen",
+   "size": 132,
+   "paths": {
+    "client": {
+     "handler": "setResetChip",
+     "kind": "reqlen",
+     "size": 132
+    },
+    "legacy": {
+     "handler": "setResetChip",
+     "kind": "zeroed",
+     "size": 132
+    }
+   }
+  },
+  "255": {
+   "handler": "setUCMCoexProfile",
+   "kind": "reqlen",
+   "size": 56,
+   "paths": {
+    "client": {
+     "handler": "setUCMCoexProfile",
+     "kind": "reqlen",
+     "size": 56
+    },
+    "legacy": {
+     "handler": "setUCMCoexProfile",
+     "kind": "zeroed",
+     "size": 56
+    }
+   }
+  },
+  "256": {
+   "handler": "setUCMCoexProfileActive",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "setUCMCoexProfileActive",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "setUCMCoexProfileActive",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "258": {
+   "handler": "setThermalIndex",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "setThermalIndex",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "setThermalIndex",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "260": {
+   "handler": "set2GChainDisable",
+   "kind": "reqlen",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "set2GChainDisable",
+     "kind": "reqlen",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "set2GChainDisable",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "261": {
+   "handler": "setPowerBudget",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "setPowerBudget",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "setPowerBudget",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "264": {
+   "handler": "setScanBackoffReport",
+   "kind": "zeroed",
+   "size": 16,
+   "paths": {
+    "client": {
+     "handler": "setScanBackoffReport",
+     "kind": "zeroed",
+     "size": 16
+    },
+    "legacy": {
+     "handler": "setScanBackoffReport",
+     "kind": "zeroed",
+     "size": 16
+    }
+   }
+  },
+  "265": {
+   "handler": "setOffloadTcpkaEnable",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "setOffloadTcpkaEnable",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "setOffloadTcpkaEnable",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "267": {
+   "handler": "setScansSuppressed",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "setScansSuppressed",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "setScansSuppressed",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "293": {
+   "handler": "setCompanionSkywalkIfCreate",
+   "kind": "reqlen",
+   "size": 24,
+   "paths": {
+    "client": {
+     "handler": "setCompanionSkywalkIfCreate",
+     "kind": "reqlen",
+     "size": 24
+    }
+   }
+  },
+  "336": {
+   "handler": "setHostApModeHidden",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "setHostApModeHidden",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "setHostApModeHidden",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "337": {
+   "handler": "setLQMConfig",
+   "kind": "reqlen",
+   "size": 36,
+   "paths": {
+    "client": {
+     "handler": "setLQMConfig",
+     "kind": "reqlen",
+     "size": 36
+    },
+    "legacy": {
+     "handler": "setLQMConfig",
+     "kind": "zeroed",
+     "size": 36
+    }
+   }
+  },
+  "347": {
+   "handler": "setSoftAPParams",
+   "kind": "reqlen",
+   "size": 28,
+   "paths": {
+    "client": {
+     "handler": "setSoftAPParams",
+     "kind": "reqlen",
+     "size": 28
+    },
+    "legacy": {
+     "handler": "setSoftAPParams",
+     "kind": "zeroed",
+     "size": 28
+    }
+   }
+  },
+  "349": {
+   "handler": "setSoftAPCSAParams",
+   "kind": "reqlen",
+   "size": 24,
+   "paths": {
+    "client": {
+     "handler": "setSoftAPCSAParams",
+     "kind": "reqlen",
+     "size": 24
+    },
+    "legacy": {
+     "handler": "setSoftAPCSAParams",
+     "kind": "zeroed",
+     "size": 24
+    }
+   }
+  },
+  "352": {
+   "handler": "setSoftWiFiNetworkIEParams",
+   "kind": "reqlen",
+   "size": 36,
+   "paths": {
+    "client": {
+     "handler": "setSoftWiFiNetworkIEParams",
+     "kind": "reqlen",
+     "size": 36
+    },
+    "legacy": {
+     "handler": "setSoftWiFiNetworkIEParams",
+     "kind": "zeroed",
+     "size": 36
+    }
+   }
+  },
+  "358": {
+   "handler": "setBTCoexULOFDMADisable",
+   "kind": "reqfield",
+   "size": 4,
+   "paths": {
+    "client": {
+     "handler": "setBTCoexULOFDMADisable",
+     "kind": "reqfield",
+     "size": 4
+    },
+    "legacy": {
+     "handler": "setBTCoexULOFDMADisable",
+     "kind": "reqfield",
+     "size": 4
+    }
+   }
+  },
+  "363": {
+   "handler": "setUSBHostNotification",
+   "kind": "reqlen",
+   "size": 16,
+   "paths": {
+    "client": {
+     "handler": "setUSBHostNotification",
+     "kind": "reqlen",
+     "size": 16
+    },
+    "legacy": {
+     "handler": "setUSBHostNotification",
+     "kind": "zeroed",
+     "size": 16
+    }
+   }
+  },
+  "368": {
+   "handler": "setPrivateMacAddress",
+   "kind": "reqlen",
+   "size": 12,
+   "paths": {
+    "client": {
+     "handler": "setPrivateMacAddress",
+     "kind": "reqlen",
+     "size": 12
+    },
+    "legacy": {
+     "handler": "setPrivateMacAddress",
+     "kind": "zeroed",
+     "size": 12
+    }
+   }
+  },
+  "382": {
+   "handler": "setAbortScan",
+   "kind": "reqlen",
+   "size": 4,
+   "paths": {
+    "client": {
+     "handler": "setAbortScan",
+     "kind": "reqlen",
+     "size": 4
+    },
+    "legacy": {
+     "handler": "setAbortScan",
+     "kind": "zeroed",
+     "size": 4
+    }
+   }
+  },
+  "383": {
+   "handler": "setPropertiesIOUC",
+   "kind": "zeroed",
+   "size": 24,
+   "paths": {
+    "client": {
+     "handler": "setPropertiesIOUC",
+     "kind": "zeroed",
+     "size": 24
+    },
+    "legacy": {
+     "handler": "setPropertiesIoctl",
+     "kind": "frame",
+     "size": 4136
+    }
+   }
+  },
+  "388": {
+   "handler": "setRoamCache",
+   "kind": "reqlen",
+   "size": 56,
+   "paths": {
+    "client": {
+     "handler": "setRoamCache",
+     "kind": "reqlen",
+     "size": 56
+    },
+    "legacy": {
+     "handler": "setRoamCache",
+     "kind": "zeroed",
+     "size": 56
+    }
+   }
+  },
+  "392": {
+   "handler": "setPmMode",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "setPmMode",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "394": {
+   "handler": "setAssertionState",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "setAssertionState",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "setAssertionState",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "399": {
+   "handler": "setReassociateWithCoreCapture",
+   "kind": "reqlen",
+   "size": 68,
+   "paths": {
+    "client": {
+     "handler": "setReassociateWithCoreCapture",
+     "kind": "reqlen",
+     "size": 68
+    },
+    "legacy": {
+     "handler": "setReassociateWithCoreCapture",
+     "kind": "zeroed",
+     "size": 68
+    }
+   }
+  },
+  "403": {
+   "handler": "setSoftapExtendedCapabilitiesIEParams",
+   "kind": "reqlen",
+   "size": 18,
+   "paths": {
+    "client": {
+     "handler": "setSoftapExtendedCapabilitiesIEParams",
+     "kind": "reqlen",
+     "size": 18
+    },
+    "legacy": {
+     "handler": "setSoftapExtendedCapabilitiesIEParams",
+     "kind": "zeroed",
+     "size": 18
+    }
+   }
+  },
+  "407": {
+   "handler": "setRealTimeQoSMSCS",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "setRealTimeQoSMSCS",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "setRealTimeQoSMSCS",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  },
+  "412": {
+   "handler": "setAssociateNANPHSLink",
+   "kind": "reqlen",
+   "size": 39,
+   "paths": {
+    "client": {
+     "handler": "setAssociateNANPHSLink",
+     "kind": "reqlen",
+     "size": 39
+    },
+    "legacy": {
+     "handler": "setAssociateNANPHSLink",
+     "kind": "zeroed",
+     "size": 39
+    }
+   }
+  },
+  "413": {
+   "handler": "setTerminatedNANPHSLink",
+   "kind": "reqlen",
+   "size": 39,
+   "paths": {
+    "client": {
+     "handler": "setTerminatedNANPHSLink",
+     "kind": "reqlen",
+     "size": 39
+    },
+    "legacy": {
+     "handler": "setTerminatedNANPHSLink",
+     "kind": "zeroed",
+     "size": 39
+    }
+   }
+  },
+  "422": {
+   "handler": "set6GMode",
+   "kind": "zeroed",
+   "size": 8,
+   "paths": {
+    "client": {
+     "handler": "set6GMode",
+     "kind": "zeroed",
+     "size": 8
+    },
+    "legacy": {
+     "handler": "set6GMode",
+     "kind": "zeroed",
+     "size": 8
+    }
+   }
+  }
+ },
+ "internal": {
+  "get": {
+   "12": {
+    "kind": "unknown",
+    "size": null,
+    "callers": [
+     {
+      "caller": "IO80211AWDLPeerManager::configure",
+      "kind": "unknown",
+      "size": null
+     },
+     {
+      "caller": "IO80211AWDLPeerManager::configure",
+      "kind": "unknown",
+      "size": null
+     },
+     {
+      "caller": "IO80211AWDLPeerManager::isAirPlaySinkEnabled",
+      "kind": "unknown",
+      "size": null
+     },
+     {
+      "caller": "IO80211PeerManager::getCardCapabilities",
+      "kind": "unknown",
+      "size": null
+     },
+     {
+      "caller": "IO80211PeerMonitor::getCardCapabilities",
+      "kind": "unknown",
+      "size": null
+     }
+    ]
+   },
+   "130": {
+    "kind": "zeroed",
+    "size": 8,
+    "callers": [
+     {
+      "caller": "IO80211P2PDataPathManager::getCardCapableMaxPeerCacheSize",
+      "kind": "zeroed",
+      "size": 8
+     }
+    ]
+   },
+   "207": {
+    "kind": "unknown",
+    "size": null,
+    "callers": [
+     {
+      "caller": "IO80211AWDLPeerManager::handleDebugCmd_chanlist",
+      "kind": "unknown",
+      "size": null
+     }
+    ]
+   },
+   "266": {
+    "kind": "unknown",
+    "size": null,
+    "callers": [
+     {
+      "caller": "IO80211RangingManager::getRangingCaps",
+      "kind": "unknown",
+      "size": null
+     },
+     {
+      "caller": "IO80211RangingManagerExt::getRangingCaps",
+      "kind": "unknown",
+      "size": null
+     }
+    ]
+   },
+   "341": {
+    "kind": "zeroed",
+    "size": 8,
+    "callers": [
+     {
+      "caller": "IO80211AWDLPeerManager::enableAWDL",
+      "kind": "zeroed",
+      "size": 8
+     }
+    ]
+   },
+   "379": {
+    "kind": "unknown",
+    "size": null,
+    "callers": [
+     {
+      "caller": "IO80211AWDLPeerManager::configureValidAWDLChannels",
+      "kind": "unknown",
+      "size": null
+     }
+    ]
+   }
+  },
+  "set": {
+   "116": {
+    "kind": "zeroed",
+    "size": 24,
+    "callers": [
+     {
+      "caller": "IO80211AWDLPeerManager::interfaceStateChange",
+      "kind": "zeroed",
+      "size": 24
+     },
+     {
+      "caller": "IO80211AWDLPeerManager::setSyncFramePeriod",
+      "kind": "zeroed",
+      "size": 24
+     }
+    ]
+   },
+   "117": {
+    "kind": "unknown",
+    "size": null,
+    "callers": [
+     {
+      "caller": "IO80211AWDLPeerManager::disableAWDL",
+      "kind": "zeroed",
+      "size": 12
+     },
+     {
+      "caller": "IO80211AWDLPeerManager::enableAWDL",
+      "kind": "zeroed",
+      "size": 8
+     },
+     {
+      "caller": "IO80211AWDLPeerManager::enterQuietMode",
+      "kind": "unknown",
+      "size": null
+     },
+     {
+      "caller": "IO80211AWDLPeerManager::exitQuietMode",
+      "kind": "zeroed",
+      "size": 8
+     }
+    ]
+   },
+   "118": {
+    "kind": "zeroed",
+    "size": 4,
+    "callers": [
+     {
+      "caller": "IO80211AWDLPeerManager::setAwdlExtensionParameters",
+      "kind": "zeroed",
+      "size": 4
+     },
+     {
+      "caller": "IO80211AWDLPeerManager::runPiggybackScanStateMachine",
+      "kind": "zeroed",
+      "size": 16
+     }
+    ]
+   },
+   "122": {
+    "kind": "zeroed",
+    "size": 16,
+    "callers": [
+     {
+      "caller": "IO80211AWDLPeerManager::configure",
+      "kind": "zeroed",
+      "size": 16
+     }
+    ]
+   },
+   "125": {
+    "kind": "zeroed",
+    "size": 40,
+    "callers": [
+     {
+      "caller": "IO80211AWDLPeerManager::configure",
+      "kind": "zeroed",
+      "size": 40
+     }
+    ]
+   },
+   "126": {
+    "kind": "unknown",
+    "size": null,
+    "callers": [
+     {
+      "caller": "IO80211AWDLPeerManager::setAwdlElectionMetric",
+      "kind": "unknown",
+      "size": null
+     }
+    ]
+   },
+   "129": {
+    "kind": "unknown",
+    "size": null,
+    "callers": [
+     {
+      "caller": "IO80211AWDLPeerManager::setChannelSequenceUnconditional",
+      "kind": "unknown",
+      "size": null
+     }
+    ]
+   },
+   "132": {
+    "kind": "zeroed",
+    "size": 8,
+    "callers": [
+     {
+      "caller": "IO80211AWDLPeerManager::configure",
+      "kind": "zeroed",
+      "size": 8
+     },
+     {
+      "caller": "IO80211AWDLPeerManager::programMasterChannels",
+      "kind": "zeroed",
+      "size": 8
+     }
+    ]
+   },
+   "134": {
+    "kind": "zeroed",
+    "size": 24,
+    "callers": [
+     {
+      "caller": "IO80211AWDLPeerManager::configure",
+      "kind": "zeroed",
+      "size": 56
+     },
+     {
+      "caller": "IO80211AWDLPeerManager::programChipWithNewMaster",
+      "kind": "zeroed",
+      "size": 24
+     }
+    ]
+   },
+   "135": {
+    "kind": "zeroed",
+    "size": 20,
+    "callers": [
+     {
+      "caller": "IO80211AWDLPeerManager::configure",
+      "kind": "zeroed",
+      "size": 20
+     }
+    ]
+   },
+   "136": {
+    "kind": "zeroed",
+    "size": 8,
+    "callers": [
+     {
+      "caller": "IO80211AWDLPeerManager::setPresenceMode",
+      "kind": "zeroed",
+      "size": 8
+     }
+    ]
+   },
+   "143": {
+    "kind": "unknown",
+    "size": null,
+    "callers": [
+     {
+      "caller": "IO80211P2PDataPathManager::sendIoctlToCachePeer",
+      "kind": "unknown",
+      "size": null
+     }
+    ]
+   },
+   "149": {
+    "kind": "zeroed",
+    "size": 56,
+    "callers": [
+     {
+      "caller": "IO80211AWDLPeerManager::sendUnicastMI",
+      "kind": "zeroed",
+      "size": 56
+     }
+    ]
+   },
+   "151": {
+    "kind": "zeroed",
+    "size": 8,
+    "callers": [
+     {
+      "caller": "IO80211AWDLPeerManager::updateSyncFrameTemplate",
+      "kind": "zeroed",
+      "size": 8
+     }
+    ]
+   },
+   "155": {
+    "kind": "zeroed",
+    "size": 80,
+    "callers": [
+     {
+      "caller": "IO80211AWDLPeerManager::programChipWithNewMaster",
+      "kind": "zeroed",
+      "size": 80
+     }
+    ]
+   },
+   "167": {
+    "kind": "zeroed",
+    "size": 92,
+    "callers": [
+     {
+      "caller": "IO80211AWDLPeerManager::forceRoamToPeersAP",
+      "kind": "zeroed",
+      "size": 92
+     }
+    ]
+   },
+   "189": {
+    "kind": "unknown",
+    "size": null,
+    "callers": [
+     {
+      "caller": "IO80211AWDLPeerManager::disableBeaconOffload",
+      "kind": "zeroed",
+      "size": 8
+     },
+     {
+      "caller": "IO80211AWDLPeerManager::enableBeaconOffload",
+      "kind": "unknown",
+      "size": null
+     }
+    ]
+   },
+   "205": {
+    "kind": "zeroed",
+    "size": 16,
+    "callers": [
+     {
+      "caller": "IO80211AWDLPeerManager::programMasterChannels",
+      "kind": "zeroed",
+      "size": 16
+     }
+    ]
+   },
+   "208": {
+    "kind": "zeroed",
+    "size": 8,
+    "callers": [
+     {
+      "caller": "IO80211AWDLPeerManager::setAFTXMode",
+      "kind": "zeroed",
+      "size": 8
+     }
+    ]
+   },
+   "211": {
+    "kind": "zeroed",
+    "size": 88,
+    "callers": [
+     {
+      "caller": "IO80211AWDLPeerManager::reportDataPathEvents",
+      "kind": "zeroed",
+      "size": 88
+     },
+     {
+      "caller": "IO80211AWDLPeerManager::runPiggybackScanStateMachine",
+      "kind": "zeroed",
+      "size": 88
+     }
+    ]
+   },
+   "213": {
+    "kind": "zeroed",
+    "size": 8,
+    "callers": [
+     {
+      "caller": "IO80211AWDLPeerManager::configure",
+      "kind": "zeroed",
+      "size": 28
+     },
+     {
+      "caller": "IO80211AWDLPeerManager::setMinRate",
+      "kind": "zeroed",
+      "size": 8
+     }
+    ]
+   },
+   "224": {
+    "kind": "zeroed",
+    "size": 16,
+    "callers": [
+     {
+      "caller": "IO80211AWDLPeerManager::enableRoaming",
+      "kind": "zeroed",
+      "size": 16
+     }
+    ]
+   },
+   "225": {
+    "kind": "zeroed",
+    "size": 56,
+    "callers": [
+     {
+      "caller": "IO80211AWDLPeerManager::updatePrimaryPayloadMI",
+      "kind": "zeroed",
+      "size": 56
+     }
+    ]
+   },
+   "226": {
+    "kind": "unknown",
+    "size": null,
+    "callers": [
+     {
+      "caller": "IO80211AWDLPeerManager::reevaluateRTGConfiguration",
+      "kind": "unknown",
+      "size": null
+     }
+    ]
+   },
+   "229": {
+    "kind": "unknown",
+    "size": null,
+    "callers": [
+     {
+      "caller": "IO80211AWDLPeerManager::programChipWithNewMaster",
+      "kind": "unknown",
+      "size": null
+     }
+    ]
+   },
+   "241": {
+    "kind": "unknown",
+    "size": null,
+    "callers": [
+     {
+      "caller": "IO80211RangingManager::_setRangeable",
+      "kind": "unknown",
+      "size": null
+     },
+     {
+      "caller": "IO80211RangingManagerExt::_setRangeable",
+      "kind": "unknown",
+      "size": null
+     }
+    ]
+   },
+   "242": {
+    "kind": "unknown",
+    "size": null,
+    "callers": [
+     {
+      "caller": "IO80211RangingManager::_startRanging",
+      "kind": "unknown",
+      "size": null
+     },
+     {
+      "caller": "IO80211RangingManager::_stopRanging",
+      "kind": "unknown",
+      "size": null
+     },
+     {
+      "caller": "IO80211RangingManagerExt::_startRanging",
+      "kind": "unknown",
+      "size": null
+     },
+     {
+      "caller": "IO80211RangingManagerExt::_stopRanging",
+      "kind": "unknown",
+      "size": null
+     }
+    ]
+   },
+   "243": {
+    "kind": "zeroed",
+    "size": 8,
+    "callers": [
+     {
+      "caller": "IO80211RangingManager::_startAuthentication",
+      "kind": "zeroed",
+      "size": 8
+     },
+     {
+      "caller": "IO80211RangingManagerExt::_startAuthentication",
+      "kind": "zeroed",
+      "size": 8
+     }
+    ]
+   },
+   "262": {
+    "kind": "zeroed",
+    "size": 20,
+    "callers": [
+     {
+      "caller": "IO80211AWDLPeerManager::configureDFSProxy",
+      "kind": "zeroed",
+      "size": 20
+     }
+    ]
+   },
+   "263": {
+    "kind": "unknown",
+    "size": null,
+    "callers": [
+     {
+      "caller": "IO80211AWDLPeerManager::configureDFSProxyAddRemoveUCSAPeer",
+      "kind": "unknown",
+      "size": null
+     }
+    ]
+   },
+   "342": {
+    "kind": "zeroed",
+    "size": 8,
+    "callers": [
+     {
+      "caller": "IO80211AWDLPeerManager::updateSecondaryPayloadMI",
+      "kind": "zeroed",
+      "size": 8
+     }
+    ]
+   },
+   "349": {
+    "kind": "zeroed",
+    "size": 24,
+    "callers": [
+     {
+      "caller": "IO80211AWDLPeerManager::hostapForceChannelSwitch",
+      "kind": "zeroed",
+      "size": 24
+     },
+     {
+      "caller": "IO80211AWDLPeerManager::validateForHostapAWDLConcurrency",
+      "kind": "zeroed",
+      "size": 24
+     },
+     {
+      "caller": "IO80211AWDLPeerManager::validateForHostapAWDLConcurrency",
+      "kind": "zeroed",
+      "size": 24
+     }
+    ]
+   },
+   "395": {
+    "kind": "zeroed",
+    "size": 8,
+    "callers": [
+     {
+      "caller": "IO80211AWDLPeerManager::updateAWDLServiceCnts",
+      "kind": "zeroed",
+      "size": 8
+     }
+    ]
+   },
+   "418": {
+    "kind": "zeroed",
+    "size": 12,
+    "callers": [
+     {
+      "caller": "IO80211AWDLPeerManager::setPSFDwell",
+      "kind": "zeroed",
+      "size": 12
+     }
+    ]
+   }
+  }
+ }
+}

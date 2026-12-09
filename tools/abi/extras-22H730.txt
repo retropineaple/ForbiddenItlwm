@@ -1,0 +1,15 @@
+# Non-virtual inline helpers added to the generated Ventura classes: Sonoma-and-later call shapes mapped onto
+# Ventura's methods. Format: Class|declaration. No ABI effect (inline, non-virtual).
+# postMessage and reportDataPathEvents have no trailing flag on Ventura.
+IO80211SkywalkInterface|    inline void postMessage(UInt32 msg, void *data, unsigned long len, bool) { postMessage(msg, data, len); }
+IO80211SkywalkInterface|    inline IOReturn reportDataPathEvents(UInt32 event, void *data, unsigned long len, bool) { return reportDataPathEvents(event, data, len); }
+# setLinkState has the same four parameters on Ventura and Sonoma; the Sonoma header gives the last two defaults
+# (debounceTimeout = 30, so true, and code = 0), which the driver's two-argument calls rely on. Same values here.
+IO80211SkywalkInterface|    inline bool setLinkState(IO80211LinkState state, UInt32 reason) { return setLinkState(state, reason, true, 0); }
+IO80211InfraInterface|    using IO80211SkywalkInterface::setLinkState;
+# The overloads above hide the virtual ones in name lookup; bring them back.
+IO80211InfraInterface|    using IO80211SkywalkInterface::postMessage;
+IO80211VirtualInterface|    using IO80211SkywalkInterface::postMessage;
+# Return types of Ventura-only methods the driver calls, read from the disassembly.
+# addPeerToCache: tail call to IO80211AWDLPeerManager::addPeerToCache, which ends after addPeerToFWCache without a value.
+@addPeerToCache|void
