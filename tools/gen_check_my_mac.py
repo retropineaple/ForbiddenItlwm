@@ -45,7 +45,7 @@ if '--imports' in sys.argv:
     d = Path(sys.argv[sys.argv.index('--imports') + 1])
     IB, IE = '# BEGIN GENERATED IMPORTS (tools/gen_check_my_mac.py --imports DIR)', '# END GENERATED IMPORTS'
     rows = [IB, 'our %IMPORTS = (']
-    for t in ('tahoe', 'sequoia', 'sonoma'):
+    for t in ('tahoe', 'sequoia', 'sonoma', 'ventura'):
         out = subprocess.run(['nm', '-u', str(d / t / 'ForbiddenItlwm.kext/Contents/MacOS/ForbiddenItlwm')],
                              check=True, capture_output=True, text=True).stdout
         names = '\n'.join(sorted(set(out.split()))).encode()

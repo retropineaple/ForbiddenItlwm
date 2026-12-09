@@ -100,12 +100,21 @@ elif [ "${OS_MAJOR:-0}" = "14" ]; then
         warn "macOS $OS_VER ($OS_BUILD): only Sonoma 14.8.3, 14.8.4, 14.8.7, 14.8.8 and 14.8.9 are checked. On this build the Sonoma kext keeps AirDrop off"
         warn "(normal Wi-Fi may still work). Updating to 14.8.9 is the way to get AirDrop on Sonoma."
     fi
+elif [ "${OS_MAJOR:-0}" = "13" ]; then
+    # The Ventura kexts (experimental): 13.7.8 (22H730) checked offline only.
+    if [ "$OS_BUILD" = "22H730" ]; then
+        pass "macOS $OS_VER ($OS_BUILD): its Wi-Fi stack was checked offline against the Ventura kexts, but Ventura isn't"
+        warn "tested on hardware yet, so please report your result. Use the Ventura ForbiddenItlwm and BTLEAdvFixup."
+    else
+        warn "macOS $OS_VER ($OS_BUILD): only Ventura 13.7.8 (22H730) is checked. On this build the Ventura kext keeps AirDrop"
+        warn "off (normal Wi-Fi may still work). Updating to 13.7.8 is the way to get AirDrop on Ventura."
+    fi
 elif [ "${OS_MAJOR:-0}" = "26" ]; then
     warn "macOS 26 but build $OS_BUILD isn't verified yet. The driver keeps AirDrop off on it (normal Wi-Fi still works),"
     warn "unless you add -itlawdlanybuild, which risks a kernel panic. Please report this build so it can be checked."
     BLOCKERS=$((BLOCKERS + 1))
 else
-    fail "AirDrop is only built for macOS 26 (Tahoe), 15.8 (Sequoia) and 14.8.9 (Sonoma). Tested on $TESTED_VERSION ($TESTED_BUILD)."
+    fail "AirDrop is only built for macOS 26 (Tahoe), 15.8 (Sequoia), 14.8.9 (Sonoma) and 13.7.8 (Ventura). Tested on $TESTED_VERSION ($TESTED_BUILD)."
     BLOCKERS=$((BLOCKERS + 1))
 fi
 
@@ -314,14 +323,14 @@ fi
 if [ -n "$BTLEADV" ]; then pass "BTLEAdvFixup $BTLEADV is loaded."; else info "BTLEAdvFixup isn't loaded. It's part of the AirDrop package."; fi
 [ -n "$IBTPATCH" ] && [ -n "$BTLEADV" ] && warn "IntelBTPatcher and BTLEAdvFixup are both loaded. The tested setup disables IntelBTPatcher, as both hook the same USB requests."
 # BTLEAdvFixup patches four places in bluetoothd. Its patterns are exact bytes from macOS 26.7.1
-# (25G241) and 26.7.3 (25G342) for the Tahoe build, from 15.8.3 (24H241) and 15.7.x for the Sequoia build, and from 14.8.9 and 14.8.7 for Sonoma, so
+# (25G241) and 26.7.3 (25G342) for the Tahoe build, from 15.8.3 (24H241) and 15.7.x for the Sequoia build, from 14.8.9 and 14.8.7 for Sonoma, and from 13.7.8 (22H730) for Ventura, so
 # they only match a bluetoothd of one of those builds. This reads /usr/sbin/bluetoothd
 # (read-only) and counts each site in its original form and, when BTLEAdvFixup is already running and
 # the page cache returns the patched page, in its patched form. Generated from
 # BTLEAdvFixup/BTLEAdvPatches.hpp; keep the two in step.
 BTD=/usr/sbin/bluetoothd
 if [ -r "$BTD" ] && command -v perl >/dev/null 2>&1; then
-    BT_SET=tahoe; [ "${OS_MAJOR:-0}" = "15" ] && BT_SET=sequoia; [ "${OS_MAJOR:-0}" = "14" ] && BT_SET=sonoma
+    BT_SET=tahoe; [ "${OS_MAJOR:-0}" = "15" ] && BT_SET=sequoia; [ "${OS_MAJOR:-0}" = "14" ] && BT_SET=sonoma; [ "${OS_MAJOR:-0}" = "13" ] && BT_SET=ventura
     BT_PATTERNS=$(BT_SET=$BT_SET perl -0777 -ne '
         sub n { my $hex = shift; my $re = join "", map { "\\x$_" } ($hex =~ /(..)/g); my $c = () = /$re/sg; return $c; }
         my (@advertising, @scanning, @randomAddress, @extendedConnection);
@@ -332,6 +341,12 @@ if [ -r "$BTD" ] && command -v perl >/dev/null 2>&1; then
             @randomAddress = (n("83b8c402000003772331ffe8fca4d6ff") + n("83b8c402000003772331ffe800a6d6ff"), n("83b8c402000003772390909090909090"));
             @extendedConnection = (n("0fb6bd6effffffe8c8bfd7ff") + n("0fb6bd6effffffe8ccc0d7ff"),
                                    n("bf010000009090e8c8bfd7ff") + n("bf010000009090e8ccc0d7ff"));
+        } elsif ($ENV{BT_SET} eq "ventura") {
+            # 13.7.8 (22H730).
+            @advertising = (n("84c00f8432010000e8ec1bfcff488b084889c7ff911806000089c3"), n("84c0909090909090e8ec1bfcff488b084889c7b8010000009089c3"));
+            @scanning = (n("84c00f8432010000e87c1efcff488b084889c7ff917006000089c3"), n("84c0909090909090e87c1efcff488b084889c7b8010000009089c3"));
+            @randomAddress = (n("83b88002000003772331ffe8148fdaff"), n("83b88002000003772390909090909090"));
+            @extendedConnection = (n("410fb6ffe895a4dbff"), n("31ffffc7e895a4dbff"));
         } elsif ($ENV{BT_SET} eq "sequoia") {
             # 15.8.x, plus the 15.7.x set (15.7.3, 15.7.8, 15.7.9). Only one set can match a given bluetoothd.
             @advertising = (n("84c00f8438010000e8104cf9ff488b084889c7ff91c00700004189c6") + n("84c00f8438010000e8c04cf9ff488b084889c7ff91c00700004189c6"),
