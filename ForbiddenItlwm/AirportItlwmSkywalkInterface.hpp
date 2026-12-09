@@ -22,8 +22,10 @@ bool itlWCLTraceText(char *out, size_t size, uint32_t *version);
 #endif
 
 #include <Airport/Apple80211.h>
+#include <ItlVentura.hpp>
 
-#ifdef AIRPORT_WCL
+// The WCL builds and Ventura reach the station ioctls another way (WCL, apple80211SkywalkRequest).
+#if defined(AIRPORT_WCL) || defined(ITL_VENTURA)
 #define AIRPORT_SKYWALK_OVERRIDE
 #else
 #define AIRPORT_SKYWALK_OVERRIDE override
@@ -33,6 +35,8 @@ bool itlWCLTraceText(char *out, size_t size, uint32_t *version);
 // undefined symbols, and airportd's first power request panicked the Mac at boot (#114).
 #ifdef AIRPORT_WCL
 #define AIRPORT_SKYWALK_WCL_ONLY
+#elif defined(ITL_VENTURA)
+#define AIRPORT_SKYWALK_WCL_ONLY { return kIOReturnUnsupported; }
 #else
 #define AIRPORT_SKYWALK_WCL_ONLY override { return kIOReturnUnsupported; }
 #endif

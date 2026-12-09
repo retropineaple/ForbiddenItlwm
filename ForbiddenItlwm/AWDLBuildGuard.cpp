@@ -6,7 +6,8 @@
 //  1. The running kernel is one whose IO80211Family and IOSkywalkFamily were verified (AWDLBuildGuard.hpp).
 //  2. Apple's IO80211AWDLProtocol virtual table, which ItlAWDLInterface subclasses slot for slot,
 //     still has the expected functions at spread-out anchor slots, its own pure methods where
-//     expected, and ends where expected (568 slots on Tahoe, 563 on Sequoia, 547 on Sonoma). This catches a changed
+//     expected, and ends where expected (568 slots on Tahoe, 563 on Sequoia, 547 on Sonoma; on Ventura,
+//     which has no such class, IO80211VirtualInterface's 640). This catches a changed
 //     table on any build.
 //  -itlawdlanybuild skips check 1 (never check 2), and -itlawdloff fails both. When AWDL may not start, the driver
 //  behaves like plain AirportItlwm: normal Wi-Fi works and nothing AWDL-related is created or sent.
@@ -56,12 +57,18 @@ const char *itlAWDLBuildStatus() { return "unavailable: AirDrop isn't ported to 
 #else
 
 extern "C" {
+#if defined(ITL_AWDL_GUARD_VENTURA)
+// Ventura has no IO80211AWDLProtocol: the AWDL interface subclasses IO80211VirtualInterface directly.
+extern const uintptr_t itlNativeAWDLProtocolVtable[] __asm__("__ZTV23IO80211VirtualInterface");
+void itlAnchorAWDLProtocolD1() __asm__("__ZN23IO80211VirtualInterfaceD1Ev");
+#else
 extern const uintptr_t itlNativeAWDLProtocolVtable[] __asm__("__ZTV19IO80211AWDLProtocol");
 void itlAnchorAWDLProtocolD1() __asm__("__ZN19IO80211AWDLProtocolD1Ev");
+#endif
 void itlAnchorWakeFlags() __asm__("__ZN25IOSkywalkNetworkInterface21getSupportedWakeFlagsEPj");
 void itlAnchorInterfaceCCA() __asm__("__ZN23IO80211SkywalkInterface15setInterfaceCCAE18apple80211_channeli");
 void itlAnchorStatsDump() __asm__("__ZN23IO80211SkywalkInterface9statsDumpEv");
-#if defined(ITL_AWDL_GUARD_SEQUOIA) || defined(ITL_AWDL_GUARD_SONOMA)
+#if defined(ITL_AWDL_GUARD_SEQUOIA) || defined(ITL_AWDL_GUARD_SONOMA) || defined(ITL_AWDL_GUARD_VENTURA)
 void itlAnchorVirtualInit() __asm__("__ZN23IO80211VirtualInterface4initEP17IO80211ControllerP10ether_addrjPKc");
 #else
 void itlAnchorSyncDPSStats() __asm__("__ZN23IO80211SkywalkInterface12syncDPSStatsEP26apple82011_postMessage_dps");
@@ -85,7 +92,19 @@ bool vtableMatches()
 {
     const uintptr_t *slots = itlNativeAWDLProtocolVtable + 2;
     const uintptr_t pure = reinterpret_cast<uintptr_t>(&itlAnchorPureVirtual);
-#if defined(ITL_AWDL_GUARD_SONOMA)
+#if defined(ITL_AWDL_GUARD_VENTURA)
+    // From 22H730's kernel collection: IO80211VirtualInterface, 640 slots, no pure virtuals.
+    const Anchor anchors[] = {
+        {0, reinterpret_cast<uintptr_t>(&itlAnchorAWDLProtocolD1)},
+        {297, reinterpret_cast<uintptr_t>(&itlAnchorWakeFlags)},
+        {378, reinterpret_cast<uintptr_t>(&itlAnchorInterfaceCCA)},
+        {417, reinterpret_cast<uintptr_t>(&itlAnchorStatsDump)},
+        {442, reinterpret_cast<uintptr_t>(&itlAnchorVirtualInit)},
+        {639, reinterpret_cast<uintptr_t>(&itlAnchorReserved15)},
+        {640, 0},
+    };
+    (void)pure;
+#elif defined(ITL_AWDL_GUARD_SONOMA)
     // From 23J631's Kernel Debug Kit: 547 slots, 62 AWDL pure virtuals from 485.
     const Anchor anchors[] = {
         {0, reinterpret_cast<uintptr_t>(&itlAnchorAWDLProtocolD1)},

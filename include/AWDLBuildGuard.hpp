@@ -23,6 +23,8 @@
 // way (identical tables and AWDL code; IONetworkingFamily identical). 23J520 (14.8.7), 23J620 (14.8.8) and 24G824
 // (15.7.8) from their installers' kernel collections (tools/check-my-mac.pl --kc): the protocol table, the six
 // IO80211 tables' sizes and names, the AWDL layouts it checks and every import match.
+// Ventura: 22H730 (13.7.8) offline, from its installer's kernel collection. Ventura has no IO80211AWDLProtocol class;
+// the AWDL interface subclasses IO80211VirtualInterface, whose table the runtime check reads instead.
 #include <stddef.h>
 #include <string.h>
 
@@ -33,7 +35,12 @@ struct VerifiedBuild {
     const char *kernel;    // the xnu build tag inside the kernel's version string
 };
 
-#if defined(__MAC_14_4) && __IO80211_TARGET == __MAC_14_4
+#if defined(__MAC_13_0) && __IO80211_TARGET == __MAC_13_0
+#define ITL_AWDL_GUARD_VENTURA 1
+constexpr VerifiedBuild kVerifiedBuilds[] = {
+    {"22H730", "xnu-8796.141.3.713.2~2/RELEASE_X86_64"},     // macOS 13.7.8 (installer's KC)
+};
+#elif defined(__MAC_14_4) && __IO80211_TARGET == __MAC_14_4
 #define ITL_AWDL_GUARD_SONOMA 1
 constexpr VerifiedBuild kVerifiedBuilds[] = {
     {"23J220", "xnu-10063.141.1.708.2~1/RELEASE_X86_64"},    // macOS 14.8.3

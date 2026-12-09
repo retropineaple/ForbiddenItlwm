@@ -4,6 +4,7 @@
 --target tahoe    macOS 26.7.x (default)
 --target sequoia  macOS 15.8.x
 --target sonoma   macOS 14.8.9 (Sonoma 14.4 and later; AirDrop only on 14.8.9)
+--target ventura  macOS 13.7.8 (22H730; experimental, not tested on hardware)
 
 Each target is a separate kext; never load one on the other macOS version."""
 import argparse,concurrent.futures,hashlib,os,plistlib,re,subprocess,sys
@@ -12,10 +13,12 @@ R=Path(__file__).resolve().parents[1]
 NAME='ForbiddenItlwm';ID='com.retropineaple.ForbiddenItlwm';VER='0.7.0'
 # Per macOS target: the IO80211 header set, the build marker, and which version header directory stays off the quote path.
 TARGETS={
-    'tahoe':dict(io80211='__MAC_26_0',marker='forbidden-0.7.0-beta.3',skip=('macOS15','macOS14')),
-    'sequoia':dict(io80211='__MAC_15_2',marker='forbidden-0.7.0-beta.3-sequoia',skip=('macOS15','macOS26','macOS14')),
+    'tahoe':dict(io80211='__MAC_26_0',marker='forbidden-0.7.0-beta.3',skip=('macOS15','macOS14','macOS13')),
+    'sequoia':dict(io80211='__MAC_15_2',marker='forbidden-0.7.0-beta.3-sequoia',skip=('macOS15','macOS26','macOS14','macOS13')),
     # Sonoma 14.4 and later: IO80211FamilyV2 without WCL, as upstream's AirportItlwm-Sonoma14.4 target.
-    'sonoma':dict(io80211='__MAC_14_4',marker='forbidden-0.7.0-beta.3-sonoma',skip=('macOS15','macOS26','macOS14'),wcl=False),
+    'sonoma':dict(io80211='__MAC_14_4',marker='forbidden-0.7.0-beta.3-sonoma',skip=('macOS15','macOS26','macOS14','macOS13'),wcl=False),
+    # Ventura 13.7.8: the Skywalk IO80211Family (1200.13), without WCL and without the Protocol classes Sonoma added.
+    'ventura':dict(io80211='__MAC_13_0',marker='forbidden-0.7.0-beta.3-ventura',skip=('macOS15','macOS26','macOS14','macOS13'),wcl=False),
 }
 # Warnings for ForbiddenItlwm/ sources. The disabled ones only fire in Apple's private headers.
 PROJECT_WARNINGS=['-Wall','-Wextra','-Wsign-compare','-Wuninitialized','-Wsometimes-uninitialized','-Werror=sign-compare','-Werror=uninitialized','-Werror=sometimes-uninitialized',

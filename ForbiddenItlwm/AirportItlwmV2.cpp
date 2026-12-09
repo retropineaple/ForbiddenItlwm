@@ -277,7 +277,9 @@ extern const uintptr_t itlNativeAWDLPeerManagerVtable[] __asm__("__ZTV22IO80211A
 static constexpr size_t kItlAwdlPmRxOff = 0x79c, kItlAwdlPmTxOff = 0x7b0;
 #elif __IO80211_TARGET == __MAC_15_2
 static constexpr size_t kItlAwdlPmRxOff = 0x78c, kItlAwdlPmTxOff = 0x7a0;
-#elif __IO80211_TARGET == __MAC_14_4
+#elif __IO80211_TARGET == __MAC_14_4 || defined(ITL_VENTURA)
+// Ventura 22H730 uses Sonoma's offsets (IO80211AWDLPeerManager::updateServiceRegistrationStats and
+// updatePacketStatsPerPeriod read the same two fields).
 static constexpr size_t kItlAwdlPmRxOff = 0x77c, kItlAwdlPmTxOff = 0x790;
 #else
 static constexpr size_t kItlAwdlPmRxOff = 0, kItlAwdlPmTxOff = 0;
@@ -522,7 +524,13 @@ void ItlAWDLInterface::runPeerCache()
             // IO80211VirtualInterface::cachePeer: addPeerToFWCache with IO80211's own checks; the second argument
             // comes back 1 when the peer was cached already.
             unsigned int already = 0;
+#ifdef ITL_VENTURA
+            // Ventura has no cachePeer: addPeerToCache goes through IO80211AWDLPeerManager::addPeerToCache to the
+            // same addPeerToFWCache and reports nothing back, so the peer counts as newly cached.
+            addPeerToCache(due[i]);
+#else
             cachePeer(reinterpret_cast<ether_addr *>(due[i]), &already);
+#endif
             peerCache.answered(due[i], already);
             changed = true;
         }
@@ -1170,8 +1178,8 @@ IOReturn ItlAWDLInterface::receiveManagementFrame(IO80211Controller *controller,
 {
     if (!nativeStarted || !queueWorkLoop || !queueWorkLoop->inGate())
         return kIOReturnNotReady;
-#if __IO80211_TARGET == __MAC_14_4
-    auto *pool = itlGetInterfaceMgmtFramePool(this);   // Sonoma: the virtual interface owns the pool
+#if __IO80211_TARGET == __MAC_14_4 || defined(ITL_VENTURA)
+    auto *pool = itlGetInterfaceMgmtFramePool(this);   // Sonoma and Ventura: the virtual interface owns the pool
 #else
     auto *pool = itlGetMgmtFramePool(controller);
 #endif
@@ -1747,8 +1755,8 @@ IOReturn ItlAWDLInterface::initializeNetwork(IO80211Controller *controller,
     // interface (EINVAL from kern_nexus_controller_alloc_net_provider_instance), so awdl0 was never attached
     // (#7, #13, #16; found by #19 on 15.6). 1 makes a packet pool, as Apple's own drivers use. Tahoe keeps
     // the 0 every Tahoe test ran with. itlawdlpooltype=0..2 overrides it for tests.
-#if __IO80211_TARGET == __MAC_15_2 || __IO80211_TARGET == __MAC_14_4
-    UInt32 poolType = 1;
+#if __IO80211_TARGET == __MAC_15_2 || __IO80211_TARGET == __MAC_14_4 || defined(ITL_VENTURA)
+    UInt32 poolType = 1;   // Ventura: the type Apple's own 22H730 Broadcom driver passes for its pools
 #else
     UInt32 poolType = 0;
 #endif
@@ -3018,6 +3026,11 @@ bool AirportItlwm::startDriver(IOService *provider)
         IOLog("ForbiddenItlwm: this kext is for macOS Tahoe; not starting on Darwin %d.%d\n", version_major, version_minor);
         return false;
     }
+#elif defined(ITL_VENTURA)
+    if (version_major != 22) {
+        IOLog("ForbiddenItlwm: this kext is for macOS Ventura; not starting on Darwin %d.%d\n", version_major, version_minor);
+        return false;
+    }
 #elif __IO80211_TARGET == __MAC_14_4
     // Sonoma 14.4 and later (Darwin 23.4+): the IO80211FamilyV2 API changed at 14.4.
     if (version_major != 23 || version_minor < 4) {
@@ -3721,7 +3734,16 @@ enableFeature(IO80211FeatureCode code, void *data)
     return 102;
 }
 
+#ifdef ITL_VENTURA
+void AirportItlwm::getLogPipes(CCPipe**logPipe, CCPipe**eventPipe, CCPipe**snapshotsPipe)
+{
+    getLogPipesResult(logPipe, eventPipe, snapshotsPipe);
+}
+
+bool AirportItlwm::getLogPipesResult(CCPipe**logPipe, CCPipe**eventPipe, CCPipe**snapshotsPipe)
+#else
 bool AirportItlwm::getLogPipes(CCPipe**logPipe, CCPipe**eventPipe, CCPipe**snapshotsPipe)
+#endif
 {
     bool ret = false;
     if (logPipe) {
@@ -4037,6 +4059,7 @@ static void noteUnhandledRequest(IOService *owner, const char *entry, unsigned c
     owner->setProperty("ItlwmUnhandledRequest", snapshot);
 }
 
+#ifndef ITL_VENTURA
 SInt32 AirportItlwm::apple80211_ioctl(IO80211SkywalkInterface *interface,unsigned long cmd,void *data, bool b1, bool b2)
 {
     if (!ml_at_interrupt_context())
@@ -4048,7 +4071,30 @@ SInt32 AirportItlwm::apple80211_ioctl(IO80211SkywalkInterface *interface,unsigne
     return super::apple80211_ioctl(interface, cmd, data, b1, b2);
 #endif
 }
+#endif
 
+#ifdef ITL_VENTURA
+// Ventura: IO80211Family's per-ioctl handlers (gGetHandlerTable/gSetHandlerTable) forward every station ioctl here
+// with 0xc03069c9 (get) or 0x803069c8 (set). AirportVenturaIOCTL.cpp routes them to the same handlers the
+// Sonoma-and-later IO80211InfraProtocol methods reach.
+SInt32 AirportItlwm::apple80211SkywalkRequest(UInt request,int cmd,IO80211SkywalkInterface *interface,void *data)
+{
+    SInt32 ret = itlVenturaStationRequest(request, cmd, interface, data);
+    if (ret == kIOReturnUnsupported)
+        noteUnhandledRequest(this, "skywalk1", unsigned(cmd), request);
+    return ret;
+}
+
+// Ventura: IO80211Family's AWDL code (IO80211PeerManager::ioctl_internal) sends its requests for the AWDL interface
+// here. Sonoma routes the same requests through apple80211RouteInternal to the AWDL interface's handlers.
+SInt32 AirportItlwm::apple80211VirtualRequest(UInt request, int cmd, IO80211VirtualInterface *vif, void *data)
+{
+    SInt32 ret = itlVenturaVirtualRequest(request, cmd, vif, data);
+    if (ret == kIOReturnUnsupported)
+        noteUnhandledRequest(this, "virtual", unsigned(cmd), request);
+    return ret;
+}
+#else
 SInt32 AirportItlwm::apple80211SkywalkRequest(UInt request,int cmd,IO80211SkywalkInterface *interface,void *data)
 {
     if (!ml_at_interrupt_context())
@@ -4056,7 +4102,9 @@ SInt32 AirportItlwm::apple80211SkywalkRequest(UInt request,int cmd,IO80211Skywal
     noteUnhandledRequest(this, "skywalk1", unsigned(cmd), request);
     return kIOReturnUnsupported;
 }
+#endif
 
+#ifndef ITL_VENTURA
 SInt32 AirportItlwm::apple80211SkywalkRequest(UInt request,int cmd,IO80211SkywalkInterface *interface,void *data,void *)
 {
     if (!ml_at_interrupt_context())
@@ -4064,6 +4112,7 @@ SInt32 AirportItlwm::apple80211SkywalkRequest(UInt request,int cmd,IO80211Skywal
     noteUnhandledRequest(this, "skywalk2", unsigned(cmd), request);
     return kIOReturnUnsupported;
 }
+#endif
 
 IOReturn AirportItlwm::enableAdapter(IONetworkInterface *netif)
 {

@@ -10,6 +10,7 @@
 #define AirportItlwmV2_hpp
 
 #include "Apple80211.h"
+#include <ItlVentura.hpp>
 #ifdef AIRPORT_WCL
 #if __IO80211_TARGET == __MAC_15_2
 #include <Airport/macOS15/FaultReporter.h>
@@ -148,7 +149,7 @@ public:
     virtual CCLogStream *getLogger() const override { return driverLogger; }
     CCLogStream *driverLogger;
 #else
-    virtual IO80211WorkQueue *getWorkQueue() override;
+    virtual IO80211WorkQueue *getWorkQueue() ITL_PROTOCOL_OVERRIDE;
     // Sonoma 14.8.9 (23J631) uses IONetworkController's reserved slots 6 and 7. Point them at Apple's
     // functions, which the SDK still declares as reserved. Declared only: never called from the driver.
 private:
@@ -170,7 +171,13 @@ public:
         return kIOReturnSuccess;
     }
     
+#ifdef ITL_VENTURA
+    // Ventura's IO80211Controller::getLogPipes returns nothing.
+    virtual void getLogPipes(CCPipe**, CCPipe**, CCPipe**) override;
+    bool getLogPipesResult(CCPipe**, CCPipe**, CCPipe**);
+#else
     virtual bool getLogPipes(CCPipe**, CCPipe**, CCPipe**) override;
+#endif
     
 #ifdef AIRPORT_WCL
     virtual CommonFaultReporter *getFaultReporterFromDriver() override;
@@ -178,9 +185,20 @@ public:
     virtual void *getFaultReporterFromDriver() override;
 #endif
     
+#ifndef ITL_VENTURA
     virtual SInt32 apple80211_ioctl(IO80211SkywalkInterface *,unsigned long,void *, bool, bool) AIRPORT_LEGACY_OVERRIDE;
+#endif
+#ifdef ITL_VENTURA
+    // Ventura ioctls, generated in AirportVenturaIOCTL.cpp: station and awdl0 requests from apple80211SkywalkRequest,
+    // IO80211Family's own AWDL requests (IO80211PeerManager::ioctl_internal) from apple80211VirtualRequest.
+    SInt32 itlVenturaStationRequest(UInt request, int cmd, IO80211SkywalkInterface *interface, void *data);
+    SInt32 itlVenturaVirtualRequest(UInt request, int cmd, IO80211VirtualInterface *vif, void *data);
+    virtual SInt32 apple80211VirtualRequest(UInt, int, IO80211VirtualInterface *, void *) override;
+#endif
     virtual SInt32 apple80211SkywalkRequest(UInt,int,IO80211SkywalkInterface *,void *) AIRPORT_LEGACY_OVERRIDE;
+#ifndef ITL_VENTURA
     virtual SInt32 apple80211SkywalkRequest(UInt,int,IO80211SkywalkInterface *,void *,void *) AIRPORT_LEGACY_OVERRIDE;
+#endif
     virtual IO80211VirtualInterface *createVirtualInterface(ether_addr *, UInt) override;
 
     bool createMediumTables(const IONetworkMedium **primary);
@@ -194,44 +212,44 @@ public:
     void reportRoam();   // D5 event 80, non-virtual
     
     virtual SInt32 enableFeature(IO80211FeatureCode, void*) override;
-    virtual bool isCommandProhibited(int command) override {
+    virtual bool isCommandProhibited(int command) ITL_PROTOCOL_OVERRIDE {
 //        if (!ml_at_interrupt_context())
 //            XYLog("%s %s\n", __FUNCTION__, convertApple80211IOCTLToString(command));
         return false;
     };
-    virtual SInt32 handleCardSpecific(IO80211SkywalkInterface *,unsigned long,void *,bool) override {
+    virtual SInt32 handleCardSpecific(IO80211SkywalkInterface *,unsigned long,void *,bool) ITL_PROTOCOL_OVERRIDE {
         XYLog("%s\n", __FUNCTION__);
         return 0;
     };
-    virtual IOReturn getDRIVER_VERSION(IO80211SkywalkInterface *interface,apple80211_version_data *data) override {
+    virtual IOReturn getDRIVER_VERSION(IO80211SkywalkInterface *interface,apple80211_version_data *data) ITL_PROTOCOL_OVERRIDE {
         XYLog("%s\n", __FUNCTION__);
         return getDRIVER_VERSION((OSObject *)interface, data);
     };
-    virtual IOReturn getHARDWARE_VERSION(IO80211SkywalkInterface *interface,apple80211_version_data *data) override {
+    virtual IOReturn getHARDWARE_VERSION(IO80211SkywalkInterface *interface,apple80211_version_data *data) ITL_PROTOCOL_OVERRIDE {
         XYLog("%s\n", __FUNCTION__);
         return getHARDWARE_VERSION((OSObject *)interface, data);
     };
-    virtual IOReturn getCARD_CAPABILITIES(IO80211SkywalkInterface *interface,apple80211_capability_data *data) override {
+    virtual IOReturn getCARD_CAPABILITIES(IO80211SkywalkInterface *interface,apple80211_capability_data *data) ITL_PROTOCOL_OVERRIDE {
 //        XYLog("%s\n", __FUNCTION__);
         return getCARD_CAPABILITIES((OSObject *)interface, data);
     }
-    virtual IOReturn getPOWER(IO80211SkywalkInterface *interface,apple80211_power_data *data) override {
+    virtual IOReturn getPOWER(IO80211SkywalkInterface *interface,apple80211_power_data *data) ITL_PROTOCOL_OVERRIDE {
 //        XYLog("%s\n", __FUNCTION__);
         return getPOWER((OSObject *)interface, data);
     }
-    virtual IOReturn setPOWER(IO80211SkywalkInterface *interface,apple80211_power_data *data) override {
+    virtual IOReturn setPOWER(IO80211SkywalkInterface *interface,apple80211_power_data *data) ITL_PROTOCOL_OVERRIDE {
 //        XYLog("%s\n", __FUNCTION__);
         return setPOWER((OSObject *)interface, data);
     }
-    virtual IOReturn getCOUNTRY_CODE(IO80211SkywalkInterface *interface,apple80211_country_code_data *data) override {
+    virtual IOReturn getCOUNTRY_CODE(IO80211SkywalkInterface *interface,apple80211_country_code_data *data) ITL_PROTOCOL_OVERRIDE {
 //        XYLog("%s\n", __FUNCTION__);
         return getCOUNTRY_CODE((OSObject *)interface, data);
     }
-    virtual IOReturn setCOUNTRY_CODE(IO80211SkywalkInterface *interface,apple80211_country_code_data *data) override {
+    virtual IOReturn setCOUNTRY_CODE(IO80211SkywalkInterface *interface,apple80211_country_code_data *data) ITL_PROTOCOL_OVERRIDE {
 //        XYLog("%s\n", __FUNCTION__);
         return setCOUNTRY_CODE((OSObject *)interface, data);
     }
-    virtual IOReturn setGET_DEBUG_INFO(IO80211SkywalkInterface *interface,apple80211_debug_command *data) override {
+    virtual IOReturn setGET_DEBUG_INFO(IO80211SkywalkInterface *interface,apple80211_debug_command *data) ITL_PROTOCOL_OVERRIDE {
         XYLog("%s\n", __FUNCTION__);
         return kIOReturnSuccess;
     }
