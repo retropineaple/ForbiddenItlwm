@@ -2158,6 +2158,8 @@ bool ItlLLWInterface::deliverDataFrame(const ItlAWDL::DataFrameView &view)
     ItlSkywalkPacketView *packet = nullptr;
     if (pool->allocatePacket(1, &packet, 1) != kIOReturnSuccess || !packet) {
         ++rxAllocFail;
+        if (rxAllocFail == 1 || !(rxAllocFail % 16))
+            setProperty("ItlwmLLWRxAllocFail", rxAllocFail, 32);
         return false;
     }
     const size_t wanted = 14 + view.ip.length;
@@ -2166,6 +2168,8 @@ bool ItlLLWInterface::deliverDataFrame(const ItlAWDL::DataFrameView &view)
         packet->setDataLength(unsigned(wanted)) == kIOReturnSuccess && packet->getDataLength() == wanted;
     if (!ready) {
         ++rxPrepFail;
+        if (rxPrepFail == 1 || !(rxPrepFail % 16))
+            setProperty("ItlwmLLWRxPrepFail", rxPrepFail, 32);
     } else if (auto *bytes = reinterpret_cast<uint8_t *>(packet->getDataVirtualAddress())) {
         size_t written = 0;
         if (ItlAWDL::copyDataEthernet(view, bytes, wanted, &written) == ItlAWDL::BuildResult::Ready &&
@@ -2182,6 +2186,8 @@ bool ItlLLWInterface::deliverDataFrame(const ItlAWDL::DataFrameView &view)
                 return true;
             }
             ++rxQueueFail;
+            if (rxQueueFail == 1 || !(rxQueueFail % 16))
+                setProperty("ItlwmLLWRxQueueFail", rxQueueFail, 32);
             setProperty("ItlwmLLWRxLastError", delivered, 32);
         }
         bzero(bytes, wanted);
@@ -2337,7 +2343,7 @@ IOReturn ItlLLWInterface::initializeNetwork(IO80211Controller *controller,
         512, 512, kItlAWDLPacketBufferSize, 1, 4096, 0, 0
     };
     const IOSkywalkPacketBufferPool::PoolOptions rxOptions = {
-        256, 256, kItlAWDLPacketBufferSize, 1, 4096, 0, 0
+        1024, 1024, kItlAWDLPacketBufferSize, 1, 4096, 0, 0
     };
 #if __IO80211_TARGET == __MAC_15_2 || __IO80211_TARGET == __MAC_14_4
     UInt32 poolType = 1;
@@ -2356,8 +2362,8 @@ IOReturn ItlLLWInterface::initializeNetwork(IO80211Controller *controller,
 
     packetQueues[0] = itlMakeTxSubmission(txPool, 64, 0, this, handleTransmitSubmission, nullptr, 0);
     packetQueues[1] = itlMakeTxCompletion(txPool, 64, 0, this, nullptr, nullptr, 0);
-    packetQueues[2] = itlMakeRxSubmission(rxPool, 64, 1, 0, this, handleReceiveSupply, nullptr, 0);
-    packetQueues[3] = itlMakeRxCompletion(rxPool, 64, 0, this, nullptr, nullptr, 0);
+    packetQueues[2] = itlMakeRxSubmission(rxPool, 128, 1, 0, this, handleReceiveSupply, nullptr, 0);
+    packetQueues[3] = itlMakeRxCompletion(rxPool, 128, 0, this, nullptr, nullptr, 0);
     for (auto queue : packetQueues)
         if (!queue)
             return fail(kIOReturnNoMemory);
