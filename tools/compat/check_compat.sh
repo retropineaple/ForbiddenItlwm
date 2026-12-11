@@ -485,13 +485,6 @@ if [ -n "$MARKER" ]; then
     get() { printf '%s\n' "$REG" | sed -n "s/^\"ITLAWDLCoex$1\" = //p" | head -1 | tr -d '"'; }
     CH=$(get Channel); W=$(get OwnWidth); CL=$(get CountryLearned); ADDED=$(get Added); P5=$(get Peer5GHz)
     COUNTRY_NOTE="country learned: ${CL:-?}"
-    if [ "$CC_OVERRIDE_ACCEPTED" = "1" ]; then
-        if [ -n "$CC_OVERRIDE" ]; then
-            COUNTRY_NOTE="country override: ${CC_OVERRIDE_ACTIVE:-$CC_OVERRIDE}"
-        else
-            COUNTRY_NOTE="country from macOS: ${CC_OVERRIDE_ACTIVE:-?}"
-        fi
-    fi
     if [ -z "$ADDED" ]; then
         warn "No listener status yet. Join a Wi-Fi network and wait a minute, then run this again."
     elif { [ "$CH" = "149" ] || [ "$CH" = "44" ]; } && [ "$W" = "80" ]; then
@@ -510,11 +503,7 @@ if [ -n "$MARKER" ]; then
             1) info "Your iPhone's latest schedule names neither 149 nor 44.";;
         esac
         NOTICES=$(get CountryNotices); ANSWERS=$(get CountryAnswers)
-        if [ "$CC_OVERRIDE_ACCEPTED" = "1" ] && [ -n "$CC_OVERRIDE" ]; then
-            pass "The firmware country is locked to ${CC_OVERRIDE_ACTIVE:-$CC_OVERRIDE} via itlwm_cc=$CC_OVERRIDE."
-        elif [ "$CC_OVERRIDE_ACCEPTED" = "1" ]; then
-            pass "The firmware country is set to ${CC_OVERRIDE_ACTIVE:-?} from macOS's country code."
-        elif [ "$CL" = "Yes" ] && [ "$CH" != "149" ] && [ "$CH" != "44" ]; then
+        if [ "$CL" = "Yes" ] && [ "$CH" != "149" ] && [ "$CH" != "44" ]; then
             warn "The firmware learned a country this boot but still keeps the listener off channels 149 and 44. Its"
             warn "rules for this country don't allow AirDrop there, and the driver accepts that."
         elif [ "$CL" = "Yes" ]; then
