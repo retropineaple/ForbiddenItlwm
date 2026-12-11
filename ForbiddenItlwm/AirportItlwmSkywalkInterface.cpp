@@ -1166,6 +1166,22 @@ getLINK_CHANGED_EVENT_DATA(struct apple80211_link_changed_event_data *ed)
 static uint32_t staScanRequests, staScanWrap, staScanInit, staScanAccepted, staScanLists, staScanEmptyLists,
     staScanResults, staScanLastCount, staScanCount;
 
+static uint32_t staRangingCalls[6];
+
+IOReturn AirportItlwmSkywalkInterface::noteRanging(unsigned which)
+{
+    if (which < 6)
+        __atomic_add_fetch(&staRangingCalls[which], 1, __ATOMIC_RELAXED);
+    if (instance && !ml_at_interrupt_context()) {
+        char text[160];
+        snprintf(text, sizeof(text), "get ENABLE %u START %u CAPS %u; set ENABLE %u START %u AUTHENTICATE %u (all unsupported)",
+                 staRangingCalls[0], staRangingCalls[1], staRangingCalls[2], staRangingCalls[3], staRangingCalls[4],
+                 staRangingCalls[5]);
+        instance->setProperty("ItlwmRangingRequests", text);
+    }
+    return kIOReturnUnsupported;
+}
+
 static void staScanPublish(IOService *service)
 {
     if (!service)
