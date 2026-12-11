@@ -3884,6 +3884,9 @@ iwx_enable_rfkill_int(struct iwx_softc *sc)
                 IWX_CSR_GP_CNTRL_REG_FLAG_RFKILL_WAKE_L1A_EN);
 }
 
+// -itlwmrfkillpower: report the hardware RF-kill switch to macOS as Wi-Fi power off/on.
+static bool rfkillReportPower;
+
 int ItlIwx::
 iwx_check_rfkill(struct iwx_softc *sc)
 {
@@ -3909,6 +3912,13 @@ iwx_check_rfkill(struct iwx_softc *sc)
     }
     
     XYLog("%s RF_KILL hw: %d\n", __FUNCTION__, rv);
+    // With -itlwmrfkillpower, tell the macOS side when the hardware switch changes, so it shows
+    // Wi-Fi as off while the switch is on, the way the switch itself shows Bluetooth.
+    if (rfkillReportPower && sc->sc_ic.ic_hw_rfkill != (rv != 0)) {
+        sc->sc_ic.ic_hw_rfkill = (rv != 0);
+        if (sc->sc_ic.ic_event_handler)
+            sc->sc_ic.ic_event_handler(&sc->sc_ic, IEEE80211_EVT_RFKILL_CHANGED, NULL);
+    }
 
     splx(s);
     return rv;
@@ -27167,6 +27177,7 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
         ic->ic_wpa3 = PE_parse_boot_argn("-itlwmwpa3", &dummy, sizeof(dummy));
         timeout_set(&mccProbeTimer, mccProbeTimeout, sc);
         timeout_set(&rfkillPollTimer, rfkillPollTimeout, sc);
+        rfkillReportPower = PE_parse_boot_argn("-itlwmrfkillpower", &dummy, sizeof(dummy));
         awdlCoexIrConcurrentOff = PE_parse_boot_argn("-itlawdlnoirconcurrent", &dummy, sizeof(dummy));
         // -itllog (#38): keep the driver's own log ring (the last 512 lines of XYLog, which otherwise only
         // reaches kprintf) on in normal use, and publish it as ITLAWDLLog, so a failed wake or firmware restart
