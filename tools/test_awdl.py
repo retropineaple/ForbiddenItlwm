@@ -106,3 +106,4 @@ subprocess.run(["python3", str(root / "tests/native_scan_driver.py")], check=Tru
 
 subprocess.run(["python3", str(root / "tests/native_scan_notifications.py")], check=True)
 subprocess.run(["python3", str(root / "tests/awdl_queue_generation.py")], check=True)
+subprocess.run(["python3", str(root / "tests/awdl_tvqm_teardown.py")], check=True)
