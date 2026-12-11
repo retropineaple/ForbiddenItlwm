@@ -21,7 +21,7 @@ use Digest::SHA qw(sha256_hex);
 use MIME::Base64 qw(decode_base64);
 use IO::Uncompress::Gunzip qw(gunzip $GunzipError);
 
-my $VERSION = '2';
+my $VERSION = '3';  # raise whenever the build lists change, so a report shows which copy ran
 
 # BEGIN GENERATED PATTERNS (tools/gen_check_my_mac.py)
 our @KNOWN = (
