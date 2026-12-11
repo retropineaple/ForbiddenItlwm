@@ -81,6 +81,7 @@ int main() {
         assert(cfg.ht_rates[IWX_TLC_NSS_1][IWX_TLC_MCS_PER_BW_80] == expected80);
         assert(cfg.ht_rates[IWX_TLC_NSS_2][IWX_TLC_MCS_PER_BW_80] == expected80);
         assert(cfg.max_ch_width == (wide ? IWX_TLC_MNG_CH_WIDTH_80MHZ : IWX_TLC_MNG_CH_WIDTH_20MHZ));
+        assert(cfg.sgi_ch_width_supp == ((1 << IWX_TLC_MNG_CH_WIDTH_20MHZ) | (wide ? (1 << IWX_TLC_MNG_CH_WIDTH_80MHZ) : 0)));
         // -itlawdlamsdutx: the VHT baseline MPDU length lets the firmware enable A-MSDU; off, 0 as before (even if the
         // BSS's branch above had set one).
         cfg.max_mpdu_len = 7991;

@@ -18891,6 +18891,8 @@ iwx_rs_init(struct iwx_softc *sc, struct iwx_node *in, bool update)
         cfg_cmd.chains = iwx_rs_fw_set_active_chains(iwx_fw_valid_tx_ant(sc));
         cfg_cmd.flags = iwx_rs_fw_get_config_flags(sc);
         cfg_cmd.sgi_ch_width_supp = (1 << IWX_TLC_MNG_CH_WIDTH_20MHZ);
+        if (awdlBaTx80Active)
+            cfg_cmd.sgi_ch_width_supp |= (1 << IWX_TLC_MNG_CH_WIDTH_80MHZ);
         goto send;
     }
     cfg_cmd.sta_id = IWX_STATION_ID;
