@@ -3328,6 +3328,13 @@ const
     return _fWorkloop;
 }
 
+#ifdef ITL_VENTURA
+IO80211WorkQueue *AirportItlwm::getWorkQueue() const
+{
+    return _fWorkloop;
+}
+#endif
+
 #ifdef AIRPORT_WCL
 CommonFaultReporter *AirportItlwm::getFaultReporterFromDriver()
 #else
@@ -4077,8 +4084,34 @@ SInt32 AirportItlwm::apple80211_ioctl(IO80211SkywalkInterface *interface,unsigne
 // Ventura: IO80211Family's per-ioctl handlers (gGetHandlerTable/gSetHandlerTable) forward every station ioctl here
 // with 0xc03069c9 (get) or 0x803069c8 (set). AirportVenturaIOCTL.cpp routes them to the same handlers the
 // Sonoma-and-later IO80211InfraProtocol methods reach.
+// Ventura's IO80211ScanManager starts scans and collects their results through this path, so these two
+// requests never reach the user-client size table the generated dispatch is built from.
+// - SCAN_REQ (set, 10): startScan passes its own scan buffer (the 0x1590-byte native request that
+//   setSCAN_REQ already expects on Sonoma).
+// - SCAN_RESULT (get, 11): scanDone passes the address of an apple80211_scan_result pointer (followed by a
+//   timestamp it fills itself), stores nothing else, and copies 0x48c bytes from that pointer at once. The
+//   driver keeps the result here between the request and that copy. Only the gated scanDone loop asks.
+static struct apple80211_scan_result itlVenturaScanResult;
+
 SInt32 AirportItlwm::apple80211SkywalkRequest(UInt request,int cmd,IO80211SkywalkInterface *interface,void *data)
 {
+    static_assert(sizeof(apple80211_scan_result) == 0x48c, "Ventura scanDone copies 0x48c bytes");
+    if (fNetIf && interface == static_cast<IO80211SkywalkInterface *>(fNetIf)) {
+        AirportItlwmSkywalkInterface *sta = static_cast<AirportItlwmSkywalkInterface *>(fNetIf);
+        if (request == 0x803069c8 && cmd == APPLE80211_IOC_SCAN_REQ) {   // SIOCSA80211
+            if (!data)
+                return kIOReturnBadArgument;
+            return sta->setSCAN_REQ(static_cast<apple80211_scan_data *>(data));
+        }
+        if (request == 0xc03069c9 && cmd == APPLE80211_IOC_SCAN_RESULT) {   // SIOCGA80211
+            if (!data)
+                return kIOReturnBadArgument;
+            const IOReturn status = sta->getSCAN_RESULT(&itlVenturaScanResult);
+            if (status == kIOReturnSuccess)
+                *static_cast<apple80211_scan_result **>(data) = &itlVenturaScanResult;
+            return status;
+        }
+    }
     SInt32 ret = itlVenturaStationRequest(request, cmd, interface, data);
     if (ret == kIOReturnUnsupported)
         noteUnhandledRequest(this, "skywalk1", unsigned(cmd), request);

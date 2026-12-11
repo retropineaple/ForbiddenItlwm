@@ -7,6 +7,7 @@
 //
 
 #include "AirportItlwmEthernetInterface.hpp"
+#include <IOKit/IOWorkLoop.h>
 
 #include <sys/_if_ether.h>
 #include <net80211/ieee80211_var.h>
@@ -102,6 +103,37 @@ getProvider() const
 {
     return isAttach ? this->interface : super::getProvider();
 }
+
+#ifdef ITL_VENTURA
+SInt32 AirportItlwmEthernetInterface::
+performCommand(IONetworkController *controller, unsigned long cmd, void *arg0, void *arg1)
+{
+    // Same four commands IO80211SkywalkInterface::processBSDCommand (22H730) sends to performGatedCommandIOCTL:
+    // SIOCGA80211/SIOCSA80211 with the 64-bit (0x28) and 32-bit (0x20) apple80211req.
+    switch ((UInt32)cmd) {
+        case 0xc02869c9: case 0x802869c8:
+        case 0xc02069c9: case 0x802069c8:
+        {
+            // processBSDCommand runs inside IOSkywalkNetworkBSDClient::if_ioctl's runAction, so Apple's code
+            // expects this work loop's gate to be held. B66BE7CA called it ungated; a sleep inside then
+            // returned with the gate taken, and the lock stayed with WirelessRadioManagerd's thread until
+            // shutdown stalled (stall 2026-12-10 012358: airportd, corecaptured waiting in closeGate).
+            IOWorkLoop *wl = interface ? interface->getWorkLoop() : NULL;
+            if (!wl || !arg1)
+                return ENXIO;
+            int err = ENXIO;
+            wl->runAction([](OSObject *owner, void *a0, void *a1, void *a2, void *a3) -> IOReturn {
+                *static_cast<int *>(a3) = static_cast<IO80211SkywalkInterface *>(owner)->
+                    performGatedCommandIOCTL((UInt32)(uintptr_t)a0, a1);
+                return kIOReturnSuccess;
+            }, interface, (void *)(uintptr_t)(UInt32)cmd, arg1, NULL, &err);
+            return err;
+        }
+        default:
+            return super::performCommand(controller, cmd, arg0, arg1);
+    }
+}
+#endif
 
 errno_t AirportItlwmEthernetInterface::
 bpfOutputPacket(ifnet_t interface, u_int32_t data_link_type, mbuf_t packet)

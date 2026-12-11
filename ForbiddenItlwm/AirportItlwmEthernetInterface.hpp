@@ -17,6 +17,7 @@ extern "C" {
 #include <libkern/OSKextLib.h>
 #include <sys/kernel_types.h>
 #include <IOKit/network/IOEthernetInterface.h>
+#include <ItlVentura.hpp>
 
 class AirportItlwmEthernetInterface : public IOEthernetInterface {
     OSDeclareDefaultStructors(AirportItlwmEthernetInterface)
@@ -45,7 +46,15 @@ public:
                                  void *          param   = 0 ) override;
     
     virtual IOService * getProvider( void ) const override;
-    
+
+#ifdef ITL_VENTURA
+    // en1's ifnet belongs to this IOEthernetInterface, so Apple80211's ioctl path (used by processes without
+    // com.apple.wlan.authentication, or sandboxed against IO80211APIUserClient like bluetoothd: sharingd,
+    // rapportd, locationd, networksetup, system_profiler) lands here, not in
+    // IO80211SkywalkInterface::processBSDCommand. Forward the 80211 requests the way processBSDCommand does.
+    virtual SInt32 performCommand(IONetworkController *controller, unsigned long cmd, void *arg0, void *arg1) override;
+#endif
+
 private:
 #ifdef AIRPORT_WCL
     static IOReturn prepareBSDGated(OSObject *, void *, void *, void *, void *);

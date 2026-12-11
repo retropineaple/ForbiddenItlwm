@@ -150,6 +150,12 @@ public:
     CCLogStream *driverLogger;
 #else
     virtual IO80211WorkQueue *getWorkQueue() ITL_PROTOCOL_OVERRIDE;
+#ifdef ITL_VENTURA
+    // Ventura's IO80211Controller declares getWorkQueue() const (slot 0x0c58), and its getWorkLoop() returns
+    // that. The non-const method above doesn't override it, so Apple's own version returned NULL and
+    // IONetworkController::start failed with "IOWorkLoop allocation failed".
+    virtual IO80211WorkQueue *getWorkQueue() const override;
+#endif
     // Sonoma 14.8.9 (23J631) uses IONetworkController's reserved slots 6 and 7. Point them at Apple's
     // functions, which the SDK still declares as reserved. Declared only: never called from the driver.
 private:

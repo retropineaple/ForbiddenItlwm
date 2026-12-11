@@ -182,6 +182,9 @@ public:
     OSString *setInterfaceRole(unsigned int);
     void *setInterfaceId(unsigned int);
     int getInterfaceRole();
+    // Non-virtual, exported (22H730 0xffffff8002001a02). processBSDCommand sends SIOCGA80211/SIOCSA80211 here;
+    // it takes the userland apple80211req and returns an errno.
+    int performGatedCommandIOCTL(unsigned int cmd, void *data);
     inline void postMessage(UInt32 msg, void *data, unsigned long len, bool) { postMessage(msg, data, len); }
     inline IOReturn reportDataPathEvents(UInt32 event, void *data, unsigned long len, bool) { return reportDataPathEvents(event, data, len); }
     inline bool setLinkState(IO80211LinkState state, UInt32 reason) { return setLinkState(state, reason, true, 0); }
