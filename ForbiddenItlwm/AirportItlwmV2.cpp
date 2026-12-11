@@ -2522,6 +2522,22 @@ static void itlAwStartFire(OSObject *owner, IOTimerEventSource *sender)
         ++itlInfraFeedsAw;
         self->reportInfraTraffic();
         auto awdl = static_cast<ItlAWDLInterface *>(self->fAWDLInterface);
+#if defined(ITL_VENTURA)
+        // Ventura 22H730: reportDataPathEvents' AW-start case copies the u32 at +0x04 into the peer manager's sync
+        // state (ivars +0x4104; printState: 0 Stopped, 1 Master, 2 Slave, 3 NeMaster). actionFrameProcessInput drops
+        // every action frame while it is 0, so no peer is ever added, and IO80211AWDLMulticastPeer::prepareForTransmit
+        // holds multicast (Sonoma's actionFrameProcessInput has no such check, 23J631). 1 when the driver is its own master,
+        // 2 when it follows a peer's clock, as the chip would report.
+        {
+            const uint32_t syncState = itlAWDLAwStartFollowing ? 2 : 1;
+            memcpy(ev + 4, &syncState, sizeof(syncState));
+            static uint32_t itlAwStartSyncStateLast;
+            if (syncState != itlAwStartSyncStateLast) {
+                itlAwStartSyncStateLast = syncState;
+                self->setProperty("ItlwmAWDLAwStartSyncState", syncState, 32);
+            }
+        }
+#endif
         awdl->postMessage(APPLE80211_M_AWDL_AVAILABILITY_WINDOW_START, ev, sizeof(ev), false);
         ++itlAwStartPosted;
         // D5: event 46 when the role changes, as the chip's master and slave events do.
@@ -4120,9 +4136,21 @@ SInt32 AirportItlwm::apple80211SkywalkRequest(UInt request,int cmd,IO80211Skywal
 
 // Ventura: IO80211Family's AWDL code (IO80211PeerManager::ioctl_internal) sends its requests for the AWDL interface
 // here. Sonoma routes the same requests through apple80211RouteInternal to the AWDL interface's handlers.
+// The handler-table requests that name awdl0 (from wifip2pd, configd and others) arrive here too: a handler such as
+// getVersion calls IO80211Controller::apple80211VirtualRequestIoctl when it has a virtual interface, and that jumps
+// to apple80211VirtualRequest (22H730). They go to the awdl0 handlers the station dispatcher holds for them, sized
+// as Ventura's handler tables pass them. Without this, DRIVER_VERSION on awdl0 failed (45), so wifip2pd couldn't
+// bind awdl0 through its user client ("Driver version query failed with 45") and fell back to the ioctl path, and
+// it never posted peer presence, which IO80211 waits for before it sends unicast to a peer (IO80211AWDLPeer::pppDone).
+// The sized cases go first. Only CARD_CAPABILITIES (12) is in both lists: the handler table's legacy path passes it
+// 20 bytes and the driver's structure is 25 (the handler clears all of it); its bits all sit in the first 20.
 SInt32 AirportItlwm::apple80211VirtualRequest(UInt request, int cmd, IO80211VirtualInterface *vif, void *data)
 {
-    SInt32 ret = itlVenturaVirtualRequest(request, cmd, vif, data);
+    SInt32 ret = kIOReturnUnsupported;
+    if (vif && fAWDLInterface && vif == fAWDLInterface)
+        ret = itlVenturaStationRequest(request, cmd, vif, data);
+    if (ret == kIOReturnUnsupported)
+        ret = itlVenturaVirtualRequest(request, cmd, vif, data);
     if (ret == kIOReturnUnsupported)
         noteUnhandledRequest(this, "virtual", unsigned(cmd), request);
     return ret;
