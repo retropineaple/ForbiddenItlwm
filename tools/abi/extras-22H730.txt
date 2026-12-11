@@ -13,3 +13,6 @@ IO80211VirtualInterface|    using IO80211SkywalkInterface::postMessage;
 # Return types of Ventura-only methods the driver calls, read from the disassembly.
 # addPeerToCache: tail call to IO80211AWDLPeerManager::addPeerToCache, which ends after addPeerToFWCache without a value.
 @addPeerToCache|void
+# Non-virtual, exported (22H730 0xffffff8002001a02). processBSDCommand sends SIOCGA80211/SIOCSA80211 here; it takes the
+# userland apple80211req and returns an errno.
+IO80211SkywalkInterface|    int performGatedCommandIOCTL(unsigned int cmd, void *data);

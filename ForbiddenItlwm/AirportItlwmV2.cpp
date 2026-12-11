@@ -335,9 +335,11 @@ extern void itlSkywalkSetParentInterface(IO80211SkywalkInterface *, IO80211Virtu
     __asm__("__ZN23IO80211SkywalkInterface18setParentInterfaceEP23IO80211VirtualInterface");
 extern void itlVirtualSetCompanionLLW(IO80211VirtualInterface *, IO80211SkywalkInterface *)
     __asm__("__ZN23IO80211VirtualInterface38setCompanionLowLatencySkywalkInterfaceEP23IO80211SkywalkInterface");
-#if __IO80211_TARGET != __MAC_14_4
+#if __IO80211_TARGET != __MAC_14_4 && !defined(ITL_VENTURA)   // Sonoma and Ventura (22H730) don't export it
 extern void itlSkywalkSetInitMacAddress(IO80211SkywalkInterface *, ether_addr &)
     __asm__("__ZN23IO80211SkywalkInterface17setInitMacAddressER10ether_addr");
+#endif
+#if __IO80211_TARGET != __MAC_14_4
 extern UInt32 itlSkywalkGetInterfaceId(IO80211SkywalkInterface *)
     __asm__("__ZN23IO80211SkywalkInterface14getInterfaceIdEv");
 extern void itlSkywalkSetInterfaceId(IO80211SkywalkInterface *, UInt32)
@@ -2327,7 +2329,7 @@ IOReturn ItlLLWInterface::initializeNetwork(IO80211Controller *controller,
 #endif
     itlSkywalkSetLowLatencyEnabled(this, true);
     itlSkywalkSetParentInterface(this, parent);
-#if __IO80211_TARGET != __MAC_14_4
+#if __IO80211_TARGET != __MAC_14_4 && !defined(ITL_VENTURA)
     ether_addr initMac = address;
     itlSkywalkSetInitMacAddress(this, initMac);
 #endif

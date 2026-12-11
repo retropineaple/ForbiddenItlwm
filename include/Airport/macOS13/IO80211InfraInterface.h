@@ -29,10 +29,10 @@ public:
     virtual IOReturn configureReport(IOReportChannelList*, UInt32, void*, void*) APPLE_KEXT_OVERRIDE;   // 0428
     virtual IOReturn updateReport(IOReportChannelList*, UInt32, void*, void*) APPLE_KEXT_OVERRIDE;   // 0430
     virtual bool start(IOService*) APPLE_KEXT_OVERRIDE;   // 05c0
-private: virtual void _abi_08d0() APPLE_KEXT_OVERRIDE __asm__("__ZN21IO80211InfraInterface26initBSDInterfaceParametersEP18ifnet_init_eparamsPP11sockaddr_dl"); public:
+    virtual SInt32 initBSDInterfaceParameters(ifnet_init_eparams*, sockaddr_dl**) APPLE_KEXT_OVERRIDE;   // 08d0
     virtual bool prepareBSDInterface(__ifnet*, UInt32) APPLE_KEXT_OVERRIDE;   // 08d8
-private: virtual void _abi_0900() APPLE_KEXT_OVERRIDE __asm__("__ZN21IO80211InfraInterface17processBSDCommandEP7__ifnetjPv"); public:
-private: virtual void _abi_0918() APPLE_KEXT_OVERRIDE __asm__("__ZN21IO80211InfraInterface18setInterfaceEnableEb"); public:
+    virtual IOReturn processBSDCommand(__ifnet*, UInt32, void*) APPLE_KEXT_OVERRIDE;   // 0900
+    virtual SInt32 setInterfaceEnable(bool) APPLE_KEXT_OVERRIDE;   // 0918
 private: virtual void _abi_0978() APPLE_KEXT_OVERRIDE __asm__("__ZN21IO80211InfraInterface18getHardwareAssistsEv"); public:
     virtual bool bpfTap(UInt32, UInt32) APPLE_KEXT_OVERRIDE;   // 09d0
     virtual IOReturn getHardwareAddress(ether_addr*) APPLE_KEXT_OVERRIDE;   // 0a70

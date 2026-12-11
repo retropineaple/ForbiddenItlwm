@@ -27,8 +27,8 @@ public:
     virtual const char* stringFromReturn(int) APPLE_KEXT_OVERRIDE;   // 0780
     virtual IOReturn enable(UInt32) APPLE_KEXT_OVERRIDE;   // 0850
     virtual bool prepareBSDInterface(__ifnet*, UInt32) APPLE_KEXT_OVERRIDE;   // 08d8
-private: virtual void _abi_0900() APPLE_KEXT_OVERRIDE __asm__("__ZN23IO80211VirtualInterface17processBSDCommandEP7__ifnetjPv"); public:
-private: virtual void _abi_0918() APPLE_KEXT_OVERRIDE __asm__("__ZN23IO80211VirtualInterface18setInterfaceEnableEb"); public:
+    virtual IOReturn processBSDCommand(__ifnet*, UInt32, void*) APPLE_KEXT_OVERRIDE;   // 0900
+    virtual SInt32 setInterfaceEnable(bool) APPLE_KEXT_OVERRIDE;   // 0918
 private: virtual void _abi_09a0() APPLE_KEXT_OVERRIDE __asm__("__ZN23IO80211VirtualInterface15getFeatureFlagsEv"); public:
     virtual bool bpfTap(UInt32, UInt32) APPLE_KEXT_OVERRIDE;   // 09d0
     virtual IOReturn setHardwareAddress(ether_addr*) APPLE_KEXT_OVERRIDE;   // 0a78

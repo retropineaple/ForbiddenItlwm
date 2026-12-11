@@ -39,16 +39,16 @@ public:
     virtual IOReturn setAggressiveness(unsigned long, unsigned long) APPLE_KEXT_OVERRIDE;   // 07c0
     virtual IOReturn enable(UInt32) APPLE_KEXT_OVERRIDE;   // 0850
     virtual IOReturn disable(UInt32) APPLE_KEXT_OVERRIDE;   // 0858
-private: virtual void _abi_08d0() __asm__("__ZN25IOSkywalkNetworkInterface26initBSDInterfaceParametersEP18ifnet_init_eparamsPP11sockaddr_dl"); public:
+    virtual SInt32 initBSDInterfaceParameters(ifnet_init_eparams*, sockaddr_dl**) = 0;   // 08d0
     virtual bool prepareBSDInterface(__ifnet*, UInt32);   // 08d8
     virtual void finalizeBSDInterface(__ifnet*, UInt32);   // 08e0
     virtual ifnet_t getBSDInterface() const;   // 08e8
 private: virtual void _abi_08f0() __asm__("__ZN25IOSkywalkNetworkInterface10setBSDNameEPKc"); public:
-private: virtual void _abi_08f8() __asm__("__ZNK25IOSkywalkNetworkInterface10getBSDNameEv"); public:
-private: virtual void _abi_0900() __asm__("__ZN25IOSkywalkNetworkInterface17processBSDCommandEP7__ifnetjPv"); public:
+    virtual const char * getBSDName() const;   // 08f8
+    virtual IOReturn processBSDCommand(__ifnet*, UInt32, void*);   // 0900
 private: virtual void _abi_0908() __asm__("__ZN25IOSkywalkNetworkInterface23processInterfaceCommandEP5ifdrv"); public:
 private: virtual void _abi_0910() __asm__("__ZN25IOSkywalkNetworkInterface23interfaceAdvisoryEnableEb"); public:
-private: virtual void _abi_0918() __asm__("__ZN25IOSkywalkNetworkInterface18setInterfaceEnableEb"); public:
+    virtual SInt32 setInterfaceEnable(bool);   // 0918
     virtual SInt32 setRunningState(bool);   // 0920
 private: virtual void _abi_0928() __asm__("__ZN25IOSkywalkNetworkInterface17handleChosenMediaEj"); public:
 private: virtual void _abi_0930() __asm__("__ZN25IOSkywalkNetworkInterface22getSupportedMediaArrayEPjS0_"); public:
@@ -72,7 +72,7 @@ private: virtual void _abi_09b8() __asm__("__ZN25IOSkywalkNetworkInterface21rest
 private: virtual void _abi_09c0() __asm__("__ZN25IOSkywalkNetworkInterface22handleDoorbellForQueueEP20IOSkywalkPacketQueuej"); public:
 private: virtual void _abi_09c8() __asm__("__ZN25IOSkywalkNetworkInterface6setMTUEj"); public:
     virtual bool bpfTap(UInt32, UInt32);   // 09d0
-private: virtual void _abi_09d8() __asm__("__ZN25IOSkywalkNetworkInterface16getBSDNamePrefixEv"); public:
+    virtual const char * getBSDNamePrefix();   // 09d8
 private: virtual void _abi_09e0() __asm__("__ZN25IOSkywalkNetworkInterface16getBSDUnitNumberEv"); public:
 private: virtual void _abi_09e8() __asm__("__ZN25IOSkywalkNetworkInterface17classNameOverrideEv"); public:
     virtual void deferBSDAttach(bool);   // 09f0

@@ -79,10 +79,10 @@ public:
     virtual unsigned long initialPowerStateForDomainState(unsigned long) APPLE_KEXT_OVERRIDE;   // 07f8
     virtual IOReturn enable(UInt32) APPLE_KEXT_OVERRIDE;   // 0850
     virtual IOReturn disable(UInt32) APPLE_KEXT_OVERRIDE;   // 0858
-private: virtual void _abi_08d0() APPLE_KEXT_OVERRIDE __asm__("__ZN23IO80211SkywalkInterface26initBSDInterfaceParametersEP18ifnet_init_eparamsPP11sockaddr_dl"); public:
+    virtual SInt32 initBSDInterfaceParameters(ifnet_init_eparams*, sockaddr_dl**) APPLE_KEXT_OVERRIDE;   // 08d0
     virtual bool prepareBSDInterface(__ifnet*, UInt32) APPLE_KEXT_OVERRIDE;   // 08d8
-private: virtual void _abi_0900() APPLE_KEXT_OVERRIDE __asm__("__ZN23IO80211SkywalkInterface17processBSDCommandEP7__ifnetjPv"); public:
-private: virtual void _abi_0918() APPLE_KEXT_OVERRIDE __asm__("__ZN23IO80211SkywalkInterface18setInterfaceEnableEb"); public:
+    virtual IOReturn processBSDCommand(__ifnet*, UInt32, void*) APPLE_KEXT_OVERRIDE;   // 0900
+    virtual SInt32 setInterfaceEnable(bool) APPLE_KEXT_OVERRIDE;   // 0918
     virtual SInt32 setRunningState(bool) APPLE_KEXT_OVERRIDE;   // 0920
 private: virtual void _abi_0928() APPLE_KEXT_OVERRIDE __asm__("__ZN23IO80211SkywalkInterface17handleChosenMediaEj"); public:
 private: virtual void _abi_0930() APPLE_KEXT_OVERRIDE __asm__("__ZN23IO80211SkywalkInterface22getSupportedMediaArrayEPjS0_"); public:
@@ -182,12 +182,10 @@ public:
     OSString *setInterfaceRole(unsigned int);
     void *setInterfaceId(unsigned int);
     int getInterfaceRole();
-    // Non-virtual, exported (22H730 0xffffff8002001a02). processBSDCommand sends SIOCGA80211/SIOCSA80211 here;
-    // it takes the userland apple80211req and returns an errno.
-    int performGatedCommandIOCTL(unsigned int cmd, void *data);
     inline void postMessage(UInt32 msg, void *data, unsigned long len, bool) { postMessage(msg, data, len); }
     inline IOReturn reportDataPathEvents(UInt32 event, void *data, unsigned long len, bool) { return reportDataPathEvents(event, data, len); }
     inline bool setLinkState(IO80211LinkState state, UInt32 reason) { return setLinkState(state, reason, true, 0); }
+    int performGatedCommandIOCTL(unsigned int cmd, void *data);
 };
 static_assert(sizeof(IO80211SkywalkInterface) == 0x118, "Ventura 22H730 ABI size");
 #endif

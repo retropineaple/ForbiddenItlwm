@@ -31,9 +31,9 @@ public:
     virtual IOReturn newUserClient(task*, void*, UInt32, OSDictionary*, IOUserClient**) APPLE_KEXT_OVERRIDE;   // 0770
     virtual IOReturn setPowerState(unsigned long, IOService*) APPLE_KEXT_OVERRIDE;   // 07e8
     virtual IOReturn enable(UInt32) APPLE_KEXT_OVERRIDE;   // 0850
-private: virtual void _abi_08d0() APPLE_KEXT_OVERRIDE __asm__("__ZN26IOSkywalkEthernetInterface26initBSDInterfaceParametersEP18ifnet_init_eparamsPP11sockaddr_dl"); public:
+    virtual SInt32 initBSDInterfaceParameters(ifnet_init_eparams*, sockaddr_dl**) APPLE_KEXT_OVERRIDE;   // 08d0
     virtual bool prepareBSDInterface(__ifnet*, UInt32) APPLE_KEXT_OVERRIDE;   // 08d8
-private: virtual void _abi_0900() APPLE_KEXT_OVERRIDE __asm__("__ZN26IOSkywalkEthernetInterface17processBSDCommandEP7__ifnetjPv"); public:
+    virtual IOReturn processBSDCommand(__ifnet*, UInt32, void*) APPLE_KEXT_OVERRIDE;   // 0900
 private: virtual void _abi_0938() APPLE_KEXT_OVERRIDE __asm__("__ZN26IOSkywalkEthernetInterface16getPacketTapInfoEPjS0_"); public:
 private: virtual void _abi_0950() APPLE_KEXT_OVERRIDE __asm__("__ZN26IOSkywalkEthernetInterface17enableNetworkWakeEj"); public:
 private: virtual void _abi_0960() APPLE_KEXT_OVERRIDE __asm__("__ZN26IOSkywalkEthernetInterface18getMaxTransferUnitEv"); public:
@@ -41,7 +41,7 @@ private: virtual void _abi_0970() APPLE_KEXT_OVERRIDE __asm__("__ZN26IOSkywalkEt
 private: virtual void _abi_0988() APPLE_KEXT_OVERRIDE __asm__("__ZN26IOSkywalkEthernetInterface18getInterfaceFamilyEv"); public:
 private: virtual void _abi_0990() APPLE_KEXT_OVERRIDE __asm__("__ZN26IOSkywalkEthernetInterface21getInterfaceSubFamilyEv"); public:
 private: virtual void _abi_0998() APPLE_KEXT_OVERRIDE __asm__("__ZN26IOSkywalkEthernetInterface15getInitialMediaEv"); public:
-private: virtual void _abi_09d8() APPLE_KEXT_OVERRIDE __asm__("__ZN26IOSkywalkEthernetInterface16getBSDNamePrefixEv"); public:
+    virtual const char * getBSDNamePrefix() APPLE_KEXT_OVERRIDE;   // 09d8
 private: virtual void _abi_0a68() __asm__("__ZN26IOSkywalkEthernetInterface39registerNetworkInterfaceWithLogicalLinkEPKNS_16RegistrationInfoEP20IOSkywalkLogicalLinkP25IOSkywalkPacketBufferPoolS6_j"); public:
     virtual IOReturn getHardwareAddress(ether_addr*);   // 0a70
     virtual IOReturn setHardwareAddress(ether_addr*);   // 0a78
