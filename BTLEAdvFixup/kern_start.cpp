@@ -487,11 +487,25 @@ static IOReturn patched_device_request(void *that, IOService *provider, Standard
         if (data) {
             hciLength = min(size_t(request.wLength), sizeof(hci));
             lilu_os_memcpy(hci, data, hciLength);
-        } else if (descriptor && descriptor->prepare(kIODirectionOut) == kIOReturnSuccess) {
+        }
+#if defined(BTLEADV_VENTURA)
+        // Ventura: the command's descriptor reaches this hook already prepared, so it is read as it is.
+        // IntelBTPatcher reads it this way before Sequoia and prepares it only from Sequoia, where it comes
+        // unprepared (IntelBluetoothFirmware 50e971c5, 01cc1806: "reduce side effect for systems before
+        // Sequoia"). With the prepare and complete here, Ventura's bluetoothd got "Read Stored Keys failed
+        // STATUS 701" right after it opened the controller and restarted Bluetooth in a loop; IntelBTPatcher
+        // alone didn't. Whether this pair caused it is still to be tested on hardware.
+        else if (descriptor) {
+            hciLength = min(size_t(request.wLength), min(size_t(descriptor->getLength()), sizeof(hci)));
+            descriptor->readBytes(0, hci, hciLength);
+        }
+#else
+        else if (descriptor && descriptor->prepare(kIODirectionOut) == kIOReturnSuccess) {
             hciLength = min(size_t(request.wLength), min(size_t(descriptor->getLength()), sizeof(hci)));
             descriptor->readBytes(0, hci, hciLength);
             descriptor->complete(kIODirectionOut);
         }
+#endif
     }
     if (patchIrkList && hciLength >= 3) {
         const uint16_t op = BTLEAdv::hciOpcode(hci, hciLength);
