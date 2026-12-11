@@ -2,6 +2,31 @@
 
 **Release names.** `x.y.z-stage.n`: `alpha` releases bring new or untested changes for testers; `beta` releases are tested on the project's hackintosh; `n` counts the builds of one version. `z` counts fixes after a stable release, so it stays 0 until a version is declared stable, and 1.0.0 will be the first stable release. Releases up to 0.5.3 were named `-test1` (now alpha) and `-beta1`.
 
+## 0.7.0-beta.4 (not released yet)
+
+Ventura 13.7.8 (22H730) gets its own ForbiddenItlwm and BTLEAdvFixup builds. Turning Bluetooth off and on no longer makes `bluetoothd` restart itself, AirDrop sends with short guard interval on 80 MHz, and a failed AirDrop queue setup no longer leaves a firmware queue behind.
+
+**Ventura (experimental)**
+- **New Ventura 13.7.8 (22H730) builds** of ForbiddenItlwm and BTLEAdvFixup ([#76](https://github.com/retropineaple/ForbiddenItlwm/issues/76)), from the same sources as the other versions. [docs/VENTURA.md](docs/VENTURA.md) lists how Ventura differs and how the builds were checked. The Tahoe, Sequoia and Sonoma builds come out byte for byte the same as without the Ventura changes.
+- On the project's hackintosh Wi-Fi and Bluetooth work, and macOS lists the iPhone as an AirDrop peer. Two Ventura-only fixes got it there: the driver now reports AirDrop's sync state at the start of each availability window (Ventura's IO80211 drops every AirDrop frame while that state reads 0), and requests macOS sends for `awdl0` through its handler tables now reach the driver (before, `wifip2pd` couldn't bind `awdl0`). Sending from the Mac to the iPhone isn't tested with the second fix yet.
+- BTLEAdvFixup on Ventura reads Bluetooth commands as IntelBTPatcher does before Sequoia, without preparing the buffer again. Not tested on hardware yet.
+
+**AirDrop**
+- **Short guard interval on 80 MHz** ([#154](https://github.com/retropineaple/ForbiddenItlwm/issues/154), [PR #161](https://github.com/retropineaple/ForbiddenItlwm/pull/161) by aleramosdev). The rate table for an AirDrop peer on VHT 80 MHz now allows SGI, as the router's already did.
+- **A failed AirDrop queue setup cleans up after itself** ([#148](https://github.com/retropineaple/ForbiddenItlwm/issues/148), [PR #151](https://github.com/retropineaple/ForbiddenItlwm/pull/151) by coolchenK). A queue the firmware had enabled is disabled again on the failure path, and a station's queues are flushed before it's removed, which avoids firmware assert 0x420b.
+
+**Wi-Fi**
+- **`-itlwmrfkillpower`** ([PR #146](https://github.com/retropineaple/ForbiddenItlwm/pull/146) by Ultimum2000): with this flag macOS shows Wi-Fi as off while the hardware airplane switch is on, and as on again when it's released. Off by default.
+
+**Bluetooth: BTLEAdvFixup**
+- **Bluetooth off and on no longer makes `bluetoothd` restart.** After a toggle `bluetoothd` asked the controller how many advertising sets it has, got 0, fell back to legacy advertising commands that the controller refuses, and restarted itself after 13 refusals (reason 654). It now gets the same 4 sets as at boot. Tested on the project's hackintosh (Tahoe 26.7.1, three toggles, AirDrop and Instant Hotspot after each); Sequoia, Sonoma and Ventura checked from Apple's binaries.
+- With `-btleadvirklist`, Bluetooth event reads go straight through while no identity-key command is waiting ([#62](https://github.com/retropineaple/ForbiddenItlwm/issues/62)).
+
+**Tools and docs**
+- The bundle identifiers are now `com.retropineaple.ForbiddenItlwm` and `com.retropineaple.BTLEAdvFixup`. OpenCore configs don't change, since they name kexts by path, and `check_compat.sh` still recognises the old ones.
+- `check_compat.sh` no longer stops at section 6 with "CC_OVERRIDE_ACCEPTED: unbound variable" ([#166](https://github.com/retropineaple/ForbiddenItlwm/issues/166)). `check-my-mac.pl` prints its version (now 3) and knows Ventura.
+- BOOT-FLAGS notes that some controllers fail to scan with `-btlenoscan` ([#138](https://github.com/retropineaple/ForbiddenItlwm/issues/138)).
+
 ## 0.7.0-beta.3
 
 The card is back on standard Intel LAR, which fixes Wi-Fi cutting out after a while on some cards with 0.7.0-beta.2, and `itlwm_cc` now sets only the country macOS uses. A firmware restart no longer leaves AirDrop queues behind that made the driver restart the firmware every 5 s, Wi-Fi comes back after the hardware airplane switch, beacons heard off a router's primary channel no longer give it the wrong channel, and a join after sleep no longer times out on the router's leftover disassociation. macOS's auto-join keeps the 5 GHz networks it heard early in a scan. Tahoe 26.7.3's build 25G416 is verified. **BTLEAdvFixup 0.9.12.**
