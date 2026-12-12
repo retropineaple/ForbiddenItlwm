@@ -6,6 +6,9 @@
 
 Ventura 13.7.8 (22H730) gets its own ForbiddenItlwm and BTLEAdvFixup builds. Turning Bluetooth off and on no longer makes `bluetoothd` restart itself, AirDrop sends with short guard interval on 80 MHz, and a failed AirDrop queue setup no longer leaves a firmware queue behind.
 
+**macOS builds**
+- Tahoe 26.7.4's later build 25G424 is added, from fabio1922's `check-my-mac.pl` reports in [discussion #98](https://github.com/retropineaple/ForbiddenItlwm/discussions/98): its kernel differs from 25G422's, but every IO80211 table, AWDL layout, import and BTLEAdvFixup AirDrop pattern matches, and AirDrop worked both ways there on beta.3 with `-itlawdlanybuild`. Instant Hotspot's patterns on it aren't checked yet.
+
 **Ventura (experimental)**
 - **New Ventura 13.7.8 (22H730) builds** of ForbiddenItlwm and BTLEAdvFixup ([#76](https://github.com/retropineaple/ForbiddenItlwm/issues/76)), from the same sources as the other versions. [docs/VENTURA.md](docs/VENTURA.md) lists how Ventura differs and how the builds were checked. The Tahoe, Sequoia and Sonoma builds come out byte for byte the same as without the Ventura changes.
 - On the project's hackintosh Wi-Fi and Bluetooth work, and the Mac and the iPhone see each other in AirDrop. Two Ventura-only fixes got it there: the driver now reports AirDrop's sync state at the start of each availability window (Ventura's IO80211 drops every AirDrop frame while that state reads 0), and requests macOS sends for `awdl0` through its handler tables now reach the driver (before, `wifip2pd` couldn't bind `awdl0`).

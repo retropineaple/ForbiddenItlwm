@@ -72,6 +72,10 @@ int main() {
     const char *k4 = "Darwin Kernel Version 25.6.0: root:xnu-12377.161.15.702.13~1/RELEASE_X86_64";
     assert(checkBuild(k4, "25G416") == BuildCheck::Verified && buildPairVerified(k4, "25G416"));
     assert(!buildPairVerified(k2, "25G416") && !buildPairVerified(k4, "25G342") && !buildPairVerified(k4, "25G422"));
+    // 26.7.4's later build (25G424), whose kernel differs from 25G422's only in the build suffix.
+    const char *k5 = "Darwin Kernel Version 25.6.0: root:xnu-12377.161.15.702.20~2/RELEASE_X86_64";
+    assert(checkBuild(k5, "25G424") == BuildCheck::Verified && buildPairVerified(k5, "25G424"));
+    assert(!buildPairVerified(k3, "25G424") && !buildPairVerified(k5, "25G422"));
     assert(checkBuild(kx, "25H10") == BuildCheck::UnknownKernel);
     assert(checkBuild(kx, "") == BuildCheck::UnknownKernel);
     assert(checkBuild(nullptr, "25G241") == BuildCheck::UnknownKernel);

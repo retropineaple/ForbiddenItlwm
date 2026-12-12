@@ -5,7 +5,7 @@ This beta has been tested on one hackintosh: an HP Envy x360 13-bf with an Intel
 ## Before you start
 
 - **Check your macOS build:** `sw_vers -buildVersion`.
-  - **Tahoe:** `25G241`, `25G332` or `25G342`, from 0.7.0-alpha.2 `25G229` (26.7) and `25G330` (26.7.2), from 0.7.0-alpha.3 the 26.7.4 beta `25G422`, and from 0.7.0-beta.3 26.7.3's later build `25G416`. Use the Tahoe kexts.
+  - **Tahoe:** `25G241`, `25G332` or `25G342`, from 0.7.0-alpha.2 `25G229` (26.7) and `25G330` (26.7.2), from 0.7.0-alpha.3 the 26.7.4 beta `25G422`, from 0.7.0-beta.3 26.7.3's later build `25G416`, and from 0.7.0-beta.4 26.7.4's later build `25G424`. Use the Tahoe kexts.
   - **Sequoia:** `24H23` (15.8) and `24H241` (15.8.3) were checked offline. Up to 0.7.0-alpha.1, `24H32` (15.8.1) and `24H232` (15.8.2) start AirDrop, but the announcement copy stays off, so other devices may not list the Mac. From 0.7.0-alpha.2, 15.8.1 (`24H32`), 15.8.2 (`24H230`, `24H232`), 15.7.3 (`24G419`), 15.7.4 (`24G517`), 15.7.8 (`24G824`) and 15.7.9 (`24G830`) are checked too, with BTLEAdvFixup patterns for 15.7.3, 15.7.8 and 15.7.9. Use the Sequoia kexts. AirDrop transfers on Sequoia need 0.5.1-test1 or later.
   - **Sonoma (test build):** `23J631` (14.8.9) was checked offline, and from 0.7.0-alpha.2 `23J220` (14.8.3), `23J319` (14.8.4), `23J520` (14.8.7) and `23J620` (14.8.8). Use the Sonoma kexts. On other Sonoma 14.4+ builds the Sonoma kext runs as plain Wi-Fi.
   - **Ventura (experimental):** `22H730` (13.7.8), from 0.7.0-beta.4, checked offline from Apple's installer. On the project's hackintosh Wi-Fi and Bluetooth work, but AirDrop sends and Instant Hotspot don't yet ([VENTURA.md](VENTURA.md)). Use the Ventura kexts.
