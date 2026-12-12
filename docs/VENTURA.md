@@ -128,9 +128,15 @@ all 1214 imports of the Ventura kext present. Its output on Tahoe, Sequoia and S
 
 ## Status
 
-Station Wi-Fi: compiles, links against 22H730's exports, and the vtables match. Not tested on hardware yet.
+Tested on the project's hackintosh (Ventura on a USB hard disk, iPhone on iOS 26):
 
-AirDrop: the three routes above are in place and the build guard allows 22H730, as it does Sonoma 23J631. Not
-tested on hardware yet.
+Station Wi-Fi: works.
 
-BTLEAdvFixup: built, and its patterns checked against the 22H730 bluetoothd. Not tested on hardware yet.
+AirDrop: the Mac and the iPhone see each other, in both directions. Sends don't work yet in either direction.
+Ventura's IO80211 never marks the iPhone as a routable peer, so it doesn't post the peer to `wifip2pd`, holds the
+Mac's unicast traffic and the TCP connection times out on both sides. The routability code is the same on Sonoma and
+Tahoe, so something the driver passes it on Ventura differs; which input is not known yet.
+
+Instant Hotspot: the iPhone is listed, but joining it fails. Not investigated yet.
+
+BTLEAdvFixup: works, with no `bluetoothd` restarts. Use it instead of IntelBTPatcher on Ventura.
