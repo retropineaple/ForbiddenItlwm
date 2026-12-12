@@ -29,7 +29,7 @@ This is the most important rule.
 - **Without your flag, nothing changes.** Please check that the driver behaves exactly as before when your flag isn't set.
 - **Fixes must work for everyone,** not just your card, country, router or iPhone. Don't hard-code a channel, a country or a device. Keep to the channel rules of the country in use: the country can come from the firmware, from macOS or from the user's own `itlwm_cc`, never from an unauthenticated nearby device.
 - **Behave like a real Mac.** The aim is for macOS's own AirDrop and Wi-Fi software to work unchanged. Prefer doing what Apple's drivers do over patching macOS.
-- **Keep all three macOS builds building.** Tahoe, Sequoia and Sonoma share the code. If your change only applies to one, keep it from breaking the others.
+- **Keep all four macOS builds building.** Tahoe, Sequoia, Sonoma and Ventura share the code. For Ventura, [docs/VENTURA.md](docs/VENTURA.md#bringing-a-change-over-to-ventura) lists what a change may need. If your change only applies to one, keep it from breaking the others.
 
 ## Checks to run
 
@@ -40,9 +40,10 @@ python3 tools/test_awdl.py
 python3 tools/build.py --target tahoe --out build/tahoe
 python3 tools/build.py --target sequoia --out build/sequoia
 python3 tools/build.py --target sonoma --out build/sonoma
+python3 tools/build.py --target ventura --out build/ventura
 ```
 
-For BTLEAdvFixup changes, also build it with `python3 tools/build_btleadv.py --target <tahoe|sequoia|sonoma> --out <dir> --tree <lilu-tree>` for the three targets. If you change a class the macOS frameworks call into, run `python3 tools/abi/audit_vtable.py --target <target> --build <dir> --lifecycle-overrides` on each build. New logic that can be tested without hardware (parsers, state machines, calculations) should get a host test in `tests/`, added to `tools/test_awdl.py`.
+For BTLEAdvFixup changes, also build it with `python3 tools/build_btleadv.py --target <tahoe|sequoia|sonoma|ventura> --out <dir> --tree <lilu-tree>` for the four targets. If you change a class the macOS frameworks call into, run `python3 tools/abi/audit_vtable.py --target <target> --build <dir> --lifecycle-overrides` on the Tahoe, Sequoia and Sonoma builds, and `python3 tools/abi/audit_ventura.py <dir>/obj` on the Ventura build. New logic that can be tested without hardware (parsers, state machines, calculations) should get a host test in `tests/`, added to `tools/test_awdl.py`.
 
 ## The pull request description
 

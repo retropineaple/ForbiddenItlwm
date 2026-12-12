@@ -128,7 +128,7 @@ all 1214 imports of the Ventura kext present. Its output on Tahoe, Sequoia and S
 
 ## Status
 
-Tested on the project's hackintosh (Ventura on a USB hard disk, iPhone on iOS 26):
+Tested on the project's hackintosh (Ventura on a USB hard disk, with the iPhone 11 from [TESTED-HARDWARE](TESTED-HARDWARE.md)):
 
 Station Wi-Fi: works.
 
