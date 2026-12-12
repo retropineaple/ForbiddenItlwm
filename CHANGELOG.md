@@ -21,12 +21,14 @@ Ventura 13.7.8 (22H730) gets its own ForbiddenItlwm and BTLEAdvFixup builds. Tur
 
 **Bluetooth: BTLEAdvFixup**
 - **Bluetooth off and on no longer makes `bluetoothd` restart.** After a toggle `bluetoothd` asked the controller how many advertising sets it has, got 0, fell back to legacy advertising commands that the controller refuses, and restarted itself after 13 refusals (reason 654). It now gets the same 4 sets as at boot. Tested on the project's hackintosh (Tahoe 26.7.1, three toggles, AirDrop and Instant Hotspot after each); Sequoia, Sonoma and Ventura checked from Apple's binaries.
+- **With `-btleadvirklist`, Bluetooth mice and keyboards that use their public address reconnect** ([#156](https://github.com/retropineaple/ForbiddenItlwm/issues/156), [#153](https://github.com/retropineaple/ForbiddenItlwm/issues/153), [PR #162](https://github.com/retropineaple/ForbiddenItlwm/pull/162) by aleramosdev). Each device added to the controller's resolving list now gets Device Privacy Mode, so the controller no longer ignores a device that reconnects with its public address. An all-zero identity key is no longer added, and the translation of `bluetoothd`'s identity-key command sends at most 3 commands in a row, as AX201 drops a 4th. Tested by the author on AX201; not tested on the project's hackintosh yet.
 - With `-btleadvirklist`, Bluetooth event reads go straight through while no identity-key command is waiting ([#62](https://github.com/retropineaple/ForbiddenItlwm/issues/62)).
 
 **Tools and docs**
 - The bundle identifiers are now `com.retropineaple.ForbiddenItlwm` and `com.retropineaple.BTLEAdvFixup`. OpenCore configs don't change, since they name kexts by path, and `check_compat.sh` still recognises the old ones.
 - `check_compat.sh` no longer stops at section 6 with "CC_OVERRIDE_ACCEPTED: unbound variable" ([#166](https://github.com/retropineaple/ForbiddenItlwm/issues/166)). `check-my-mac.pl` prints its version (now 3) and knows Ventura.
 - BOOT-FLAGS notes that some controllers fail to scan with `-btlenoscan` ([#138](https://github.com/retropineaple/ForbiddenItlwm/issues/138)).
+- TROUBLESHOOTING: with the BlueToolFixup-FixA2DP fork, use `-btlfxa2dpcheck` without `-btlfxallowanyaddr` if the iPhone's hotspot stops working ([#158](https://github.com/retropineaple/ForbiddenItlwm/issues/158)).
 
 ## 0.7.0-beta.3
 

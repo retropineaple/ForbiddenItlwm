@@ -159,6 +159,8 @@ From 0.7.0-beta.2, on Tahoe 26.7, 26.7.1, 26.7.2 (25G332) and 26.7.3, and on Seq
 
 On Sonoma, `ItlwmNativeScanResult` shows how the last directed scan ended (0 is success). On other macOS builds, or without the flags, join the hotspot as a normal network instead, with its password, from the Wi-Fi list or with `networksetup -setairportnetwork en0 "<network name>" <password>`. If that fails too, turn the Mac's Bluetooth off for the join and back on afterwards: while it's on, macOS can still send the join down the Instant Hotspot path (#39).
 
+With the BlueToolFixup-FixA2DP fork, its `-btlfxallowanyaddr` option made the iPhone's hotspot unusable on one machine; `-btlfxa2dpcheck` alone kept AirPods working and the hotspot joined ([#158](https://github.com/retropineaple/ForbiddenItlwm/issues/158)). Both are options of that fork, not of ForbiddenItlwm.
+
 ## Sidecar or Universal Control don't work
 
 Not supported yet. Sidecar and Universal Control need AWDL traffic registration, which the driver doesn't do yet; Sidecar over USB works (#42).
