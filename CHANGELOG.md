@@ -2,9 +2,9 @@
 
 **Release names.** `x.y.z-stage.n`: `alpha` releases bring new or untested changes for testers; `beta` releases are tested on the project's hackintosh; `n` counts the builds of one version. `z` counts fixes after a stable release, so it stays 0 until a version is declared stable, and 1.0.0 will be the first stable release. Releases up to 0.5.3 were named `-test1` (now alpha) and `-beta1`.
 
-## 0.7.0-beta.4 (not released yet)
+## 0.7.0-beta.4
 
-Ventura 13.7.8 (22H730) gets its own ForbiddenItlwm and BTLEAdvFixup builds. Turning Bluetooth off and on no longer makes `bluetoothd` restart itself, AirDrop sends with short guard interval on 80 MHz, and a failed AirDrop queue setup no longer leaves a firmware queue behind.
+Ventura 13.7.8 (22H730) gets its own ForbiddenItlwm and BTLEAdvFixup builds. Turning Bluetooth off and on no longer makes `bluetoothd` restart itself, AirDrop sends with short guard interval on 80 MHz, and a failed AirDrop queue setup no longer leaves a firmware queue behind. With `-btleadvirklist`, Bluetooth mice and keyboards that reconnect with their public address are no longer ignored. Tahoe 26.7.4's build 25G424 is verified. **BTLEAdvFixup 0.9.13.**
 
 **macOS builds**
 - Tahoe 26.7.4's later build 25G424 is added, from fabio1922's `check-my-mac.pl` reports in [discussion #98](https://github.com/retropineaple/ForbiddenItlwm/discussions/98): its kernel differs from 25G422's, but every IO80211 table, AWDL layout, import and BTLEAdvFixup AirDrop pattern matches, and AirDrop worked both ways there on beta.3 with `-itlawdlanybuild`. Instant Hotspot's patterns on it aren't checked yet.
@@ -22,7 +22,7 @@ Ventura 13.7.8 (22H730) gets its own ForbiddenItlwm and BTLEAdvFixup builds. Tur
 **Wi-Fi**
 - **`-itlwmrfkillpower`** ([PR #146](https://github.com/retropineaple/ForbiddenItlwm/pull/146) by Ultimum2000): with this flag macOS shows Wi-Fi as off while the hardware airplane switch is on, and as on again when it's released. Tahoe and Sequoia builds; off by default.
 
-**Bluetooth: BTLEAdvFixup**
+**Bluetooth: BTLEAdvFixup 0.9.13**
 - **Bluetooth off and on no longer makes `bluetoothd` restart.** After a toggle `bluetoothd` asked the controller how many advertising sets it has, got 0, fell back to legacy advertising commands that the controller refuses, and restarted itself after 13 refusals (reason 654). It now gets the same 4 sets as at boot. Tested on the project's hackintosh (Tahoe 26.7.1, three toggles, AirDrop and Instant Hotspot after each); Sequoia, Sonoma and Ventura checked from Apple's binaries.
 - **With `-btleadvirklist`, Bluetooth mice and keyboards that use their public address reconnect** ([#156](https://github.com/retropineaple/ForbiddenItlwm/issues/156), [#153](https://github.com/retropineaple/ForbiddenItlwm/issues/153), [PR #162](https://github.com/retropineaple/ForbiddenItlwm/pull/162) by aleramosdev). Each device added to the controller's resolving list now gets Device Privacy Mode, so the controller no longer ignores a device that reconnects with its public address. An all-zero identity key is no longer added, and the translation of `bluetoothd`'s identity-key command sends at most 3 commands in a row, as AX201 drops a 4th. Tested by the author on AX201. On the project's hackintosh (Tahoe 26.7.1, AX211) the controller accepted every privacy-mode command and `bluetoothd` didn't restart; reconnecting a mouse or keyboard wasn't tested there.
 - With `-btleadvirklist`, Bluetooth event reads go straight through while no identity-key command is waiting ([#62](https://github.com/retropineaple/ForbiddenItlwm/issues/62)).

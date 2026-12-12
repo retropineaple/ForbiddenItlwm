@@ -132,7 +132,7 @@ All of this goes on the **USB stick's** EFI.
    ioreg -l -w0 | grep -E '"ItlwmAWDL(InterfaceBuild|BuildCheck)"|"ITLAWDLCoex(Added|Channel|CountryLearned)"'
    ```
 
-   You should see `forbidden-0.7.0-beta.3` (`forbidden-0.7.0-beta.3-sequoia` on Sequoia, `forbidden-0.7.0-beta.3-sonoma` on Sonoma, `forbidden-0.7.0-beta.3-ventura` on Ventura; the version is the one you installed), `BuildCheck` `verified`, `Added` Yes, `Channel` 149 (or 44 where your iPhone uses 44, for example in Japan) and `CountryLearned` Yes. `Channel` 6 means the firmware hasn't opened 149 or 44: see [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
+   You should see `forbidden-0.7.0-beta.4` (`forbidden-0.7.0-beta.4-sequoia` on Sequoia, `forbidden-0.7.0-beta.4-sonoma` on Sonoma, `forbidden-0.7.0-beta.4-ventura` on Ventura; the version is the one you installed), `BuildCheck` `verified`, `Added` Yes, `Channel` 149 (or 44 where your iPhone uses 44, for example in Japan) and `CountryLearned` Yes. `Channel` 6 means the firmware hasn't opened 149 or 44: see [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
 
 4. Or run `bash tools/compat/check_compat.sh` again. It now also reads the listener's state.
 5. Turn on AirDrop on both devices. Contacts Only works when the iPhone and the Mac share an Apple Account or know each other as contacts. Otherwise use Everyone for 10 Minutes.

@@ -229,7 +229,7 @@ fi
 head1 "3. Wi-Fi driver"
 KEXTS=$(kmutil showloaded --list-only 2>/dev/null | awk '{print $6, $7}')
 kext_version() { printf '%s\n' "$KEXTS" | awk -v id="$1" '$1 == id { gsub(/[()]/, "", $2); print $2; exit }'; }
-# com.retropineaple.* from the release after 0.7.0-beta.3; org.forbiddenitlwm.* up to 0.7.0-beta.3.
+# com.retropineaple.* from 0.7.0-beta.4; org.forbiddenitlwm.* up to 0.7.0-beta.3.
 FORBIDDEN=$(kext_version com.retropineaple.ForbiddenItlwm)
 [ -z "$FORBIDDEN" ] && FORBIDDEN=$(kext_version org.forbiddenitlwm.ForbiddenItlwm)
 AIRPORT=$(kext_version com.zxystd.AirportItlwm)
