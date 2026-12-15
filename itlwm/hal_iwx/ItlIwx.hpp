@@ -182,6 +182,21 @@ public:
     virtual ItlDriverInfo *getDriverInfo() override;
     
     virtual ItlDriverController *getDriverController() override;
+
+    // Intel AX200/AX201 Wi-Fi Direct (P2P / Miracast) firmware engine (opt-out via -noitlp2p)
+    IOReturn p2pGetStatus(struct ItlP2PStatus *out) override;
+    IOReturn p2pSetMode(const struct ItlP2PModeRequest *req, struct ItlP2PStatus *out) override;
+    IOReturn p2pTxMgmt(const struct ItlP2PFrame *frame) override;
+    IOReturn p2pRxMgmt(struct ItlP2PFrame *out) override;
+    IOReturn p2pConnectGO(const struct ItlP2PConnectGORequest *req) override;
+    IOReturn p2pInstallKey(const struct ItlP2PKeyRequest *req) override;
+    IOReturn p2pTxData(const struct ItlP2PFrame *frame) override;
+    IOReturn p2pRxData(struct ItlP2PFrame *out) override;
+
+    void p2pTeardownLocked(struct iwx_softc *sc);
+    bool p2pRxTap(struct iwx_softc *sc, mbuf_t m, uint8_t chanidx, int rssi);
+    void p2pFillStatusLocked(struct iwx_softc *sc, struct ItlP2PStatus *out);
+    int p2pSetupSharedPhy0BindingLocked(struct iwx_softc *sc, bool addP2p);
     
     //driver info
     virtual const char *getFirmwareVersion() override;

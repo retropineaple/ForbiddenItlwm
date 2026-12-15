@@ -135,7 +135,9 @@ assert hashlib.sha256(wcl_dispatch.encode()).hexdigest()=='6413a7f4d3d4d89b364bd
 # -itlrxdiag adds read-only counts of the frames already dropped as too short or failing hardware decryption.
 # The promiscuous listener's encrypted and too-short frames are dropped before those checks count them, with the
 # same rule as iwx_rx_frame's receive isolation (awdlCoexListenerFrame, tests/awdl_scan_visibility.py).
-a=s.index('iwx_rx_mpdu_mq(struct');b=s.index("\nvoid ItlIwx::",a);assert hashlib.sha256(s[a:b].encode()).hexdigest()=='72cba63050902e8156a4d30627a06972e2173b1b619795488176572efa358c05'
+# Wi-Fi Direct (P2P / Miracast): when p2pOwnsMac3 is active, frames addressed to our P2P MAC / from our active
+# GO are intercepted cleanly by p2pRxTap before reaching the station reorder path (no-op when P2P is Idle).
+a=s.index('iwx_rx_mpdu_mq(struct');b=s.index("\nvoid ItlIwx::",a);assert hashlib.sha256(s[a:b].encode()).hexdigest()=='6a2a149e51654c4a221ba1c305129f3e95b30a774b875e2b1b96ef98d944c685'
 # iwx_rx_frame: 0.6.0 adds only the phone's 5 GHz channel tracking from its TLV 18 sequence (PR #21). The AWDL
 # scheduler adds, each behind its own flag: frame counts while the follower runs (-itlschedsp); each peer's election v2
 # and sync TLV for the election (-itlschedclock), with the frame's RSSI, band and version (-itlschedelecrssi,

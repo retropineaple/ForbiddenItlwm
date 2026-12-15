@@ -185,6 +185,11 @@ static inline bool awdlGenMatches(const struct iwx_softc *sc, int qGen, bool all
 static inline bool awdlCh6TxQueueMatches(const struct iwx_softc *sc, int qid, bool allowPrevious = false) {
     return awdlCh6TxQueue >= 0 && awdlGenMatches(sc, awdlCh6TxGen, allowPrevious) && qid == awdlCh6TxQueue;
 }
+static int p2pGen = -1, p2pMgmtQueue = -1, p2pDataQueue = -1;
+static inline bool p2pTxQueueMatches(const struct iwx_softc *sc, int qid, bool allowPrevious = false) {
+    return awdlGenMatches(sc, p2pGen, allowPrevious) &&
+        ((p2pMgmtQueue >= 0 && qid == p2pMgmtQueue) || (p2pDataQueue >= 0 && qid == p2pDataQueue));
+}
 static inline bool awdlCoexQueueMatches(const struct iwx_softc *sc, int qid, bool allowPrevious = false) {
     return awdlCoexQueue >= 0 && awdlGenMatches(sc, awdlCoexGeneration, allowPrevious) && qid == awdlCoexQueue;
 }

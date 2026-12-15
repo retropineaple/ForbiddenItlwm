@@ -1079,6 +1079,15 @@ static inline bool awdlCh6TxQueueMatches(const struct iwx_softc *sc, int qid, bo
 {
     return awdlCh6TxQueue >= 0 && awdlGenMatches(sc, awdlCh6TxGen, allowPrevious) && qid == awdlCh6TxQueue;
 }
+static int p2pGen = -1;
+static int p2pMgmtQueue = -1;
+static int p2pDataQueue = -1;
+static inline bool p2pTxQueueMatches(const struct iwx_softc *sc, int qid, bool allowPrevious = false)
+{
+    if (!awdlGenMatches(sc, p2pGen, allowPrevious))
+        return false;
+    return (p2pMgmtQueue >= 0 && qid == p2pMgmtQueue) || (p2pDataQueue >= 0 && qid == p2pDataQueue);
+}
 static inline bool awdlCoexQueueMatches(const struct iwx_softc *sc, int qid, bool allowPrevious = false)
 {
     return awdlCoexQueue >= 0 && awdlGenMatches(sc, awdlCoexGeneration, allowPrevious) && qid == awdlCoexQueue;
@@ -1111,6 +1120,32 @@ static bool awdlCoexBaQueueCurrent(int generation, uint32_t listener, uint32_t p
 static const char *awdlCoexQueueStage = "none";
 static int awdlCoexQueueAssigned = -1;
 static uint32_t awdlCoexQueueWritePointer = 0xffffffffU;
+// Wi-Fi Direct (P2P / Miracast) firmware engine state (0% idle overhead; opt-out -noitlp2p)
+constexpr uint32_t kP2pMacId = kAwdlSchedCh6MacId;     // MAC 3 (borrowed cleanly from AWDL ch6)
+constexpr int      kP2pPhyId = kAwdlSchedCh6PhyId;     // PHY 2 (used when P2P ch != en0 ch)
+constexpr uint8_t  kP2pStaId = kAwdlCh6TxStaId;        // STA 4 (never used by AWDL peer slots)
+constexpr unsigned kP2pRxMgmtCap = 64;
+constexpr unsigned kP2pRxDataCap = 64;
+static bool p2pEnabled = false;
+static bool p2pOwnsMac3 = false;
+static bool p2pMacAdded = false;
+static bool p2pBindAdded = false;
+static bool p2pSharedPhy0 = false;
+static bool p2pStaAdded = false;
+static bool p2pTxSending = false;
+static uint32_t p2pMode = kItlP2PModeIdle;
+static uint32_t p2pChannel = 0;
+static uint32_t p2pKeysMask = 0;
+static uint32_t p2pFwLastErr = 0;
+static uint8_t p2pMacAddr[6] = {};
+static uint8_t p2pGoBssid[6] = {};
+static uint32_t p2pTxMgmtCount = 0, p2pRxMgmtCount = 0, p2pTxDataCount = 0, p2pRxDataCount = 0;
+static uint16_t p2pDataSeqNo = 0;
+static struct ItlP2PFrame p2pRxMgmtRing[kP2pRxMgmtCap];
+static uint32_t p2pRxMgmtHead = 0, p2pRxMgmtTail = 0, p2pRxMgmtQueued = 0;
+static struct ItlP2PFrame p2pRxDataRing[kP2pRxDataCap];
+static uint32_t p2pRxDataHead = 0, p2pRxDataTail = 0, p2pRxDataQueued = 0;
+static uint8_t p2pRxLinear[ITL_P2P_MAX_FRAME_LEN];
 #include <AWDLTxBurst.hpp>
 static void awdlLog(const char *, ...);
 static void awdlTxLog(const char *, ...);
@@ -3801,6 +3836,7 @@ iwx_reset_tx_ring(struct iwx_softc *sc, struct iwx_tx_ring *ring)
             (awdlCoexQueueMatches(sc, ring->qid, stopping) ||
              awdlCoexOrphanMatches(sc, ring->qid, stopping) ||
              awdlCh6TxQueueMatches(sc, ring->qid, stopping) ||
+             p2pTxQueueMatches(sc, ring->qid, stopping) ||
              awdlPeerForTxQueueInGen(sc, ring->qid, stopping) != nullptr ||
              (awdlCoexBaTxResetting >= 0 && ring->qid == awdlCoexBaTxResetting))) {
             ieee80211_release_node(&sc->sc_ic, &data->in->in_ni);
@@ -4811,7 +4847,7 @@ iwx_tvqm_enable_txq(struct iwx_softc *sc, int tid, int ssn, uint32_t size, int s
             goto fail;
         }
         bool used = fwqid <= 0 || fwqid == IWX_DQA_CMD_QUEUE || fwqid == sc->first_data_qid ||
-            awdlCoexOrphanMatches(sc, fwqid) || awdlCh6TxQueueMatches(sc, fwqid);
+            awdlCoexOrphanMatches(sc, fwqid) || awdlCh6TxQueueMatches(sc, fwqid) || p2pTxQueueMatches(sc, fwqid);
         for (int t = 0; t < int(nitems(sc->sc_tid_data)); ++t)
             used |= sc->sc_tid_data[t].qid == fwqid;
         if (used) {
@@ -4829,7 +4865,7 @@ iwx_tvqm_enable_txq(struct iwx_softc *sc, int tid, int ssn, uint32_t size, int s
         // A listener peer's queue: a number no host queue uses, like the listener's own, nor another peer's.
         bool used = fwqid <= 0 || fwqid == IWX_DQA_CMD_QUEUE || fwqid == sc->first_data_qid ||
             awdlCoexOrphanMatches(sc, fwqid) || awdlCoexQueueMatches(sc, fwqid) ||
-            awdlCh6TxQueueMatches(sc, fwqid) || awdlPeerForTxQueueInGen(sc, fwqid) != nullptr;
+            awdlCh6TxQueueMatches(sc, fwqid) || p2pTxQueueMatches(sc, fwqid) || awdlPeerForTxQueueInGen(sc, fwqid) != nullptr;
         for (int t = 0; t < int(nitems(sc->sc_tid_data)); ++t)
             used |= sc->sc_tid_data[t].qid == fwqid;
         spareBaSlot = !used;
@@ -13703,6 +13739,10 @@ iwx_rx_mpdu_mq(struct iwx_softc *sc, mbuf_t m, void *pktdata,
         rxi.rxi_tstamp = (uint32_t)le64toh(desc->v1.tsf_on_air_rise);
     }
     rxi.rxi_chan = chanidx;
+    if (p2pOwnsMac3 && p2pRxTap(sc, m, chanidx, rssi)) {
+        mbuf_freem(m);
+        return;
+    }
     
     if (iwx_rx_reorder(sc, m, chanidx, desc,
                        (phy_info & IWX_RX_MPDU_PHY_SHORT_PREAMBLE),
@@ -13732,6 +13772,7 @@ iwx_rx_tx_cmd_single(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
     const bool coexFrame = awdlCoexQueueMatches(sc, tx_resp->tx_queue) ||
         awdlCoexOrphanMatches(sc, tx_resp->tx_queue) ||
         awdlCh6TxQueueMatches(sc, tx_resp->tx_queue) ||
+        p2pTxQueueMatches(sc, tx_resp->tx_queue) ||
         awdlPeerForTxQueueInGen(sc, tx_resp->tx_queue) != nullptr;   // a peer's aggregation queue is AWDL's too
     bool burstFrame = false;
     if (awdlWindow > 1 && !awdlMonitorPending && awdlBurst.count && awdlMonitorGeneration == sc->sc_generation &&
@@ -14015,7 +14056,8 @@ iwx_rx_tx_ba_notif(struct iwx_softc *sc, struct iwx_rx_packet *pkt, struct iwx_r
         ItlAWDL::PeerSlot *notifSlot = awdlPeerForTxQueueInGen(sc, int(qid));
         const bool coexQueue = awdlCoexQueueMatches(sc, int(qid)) ||
             awdlCoexOrphanMatches(sc, int(qid)) || notifSlot ||
-            awdlCh6TxQueueMatches(sc, int(qid));
+            awdlCh6TxQueueMatches(sc, int(qid)) ||
+            p2pTxQueueMatches(sc, int(qid));
         // Slot 0's queue as before; a further slot's notifications note its queue draining and what it reclaimed,
         // for the same refill slot 0 gets below.
         const bool coexBaQueue = notifSlot == &awdlPeers[0];
@@ -14205,7 +14247,8 @@ iwx_rx_tx_cmd(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
     // The listener's completions say nothing about the station's transmit path.
     const bool coexQueue = awdlCoexQueueMatches(sc, qid) ||
         awdlCoexOrphanMatches(sc, qid) ||
-        awdlCh6TxQueueMatches(sc, qid);
+        awdlCh6TxQueueMatches(sc, qid) ||
+        p2pTxQueueMatches(sc, qid);
     const bool peerAggQueue = awdlPeerForTxQueueInGen(sc, qid) != nullptr;
     if (!coexQueue && !peerAggQueue)
         sc->sc_tx_timer = 0;
@@ -15248,6 +15291,28 @@ iwx_tx_fill_cmd(struct iwx_softc *sc, struct iwx_node *in,
             *rate_n_flags = htole32(htFlags);
             return htInfo;
         }
+    } else if (p2pTxSending) {
+        // P2P STA 4 has no firmware TLC rate table.
+        // Wi-Fi Direct forbids 802.11b CCK: use 6 Mbps OFDM for management/multicast/EAPOL,
+        // and fixed HT MCS 5 (52 Mbps, 20 MHz 1-stream) for encrypted unicast Miracast data.
+        const bool p2pProtectedUnicastData =
+            type == IEEE80211_FC0_TYPE_DATA &&
+            !IEEE80211_IS_MULTICAST(wh->i_addr1) &&
+            (wh->i_fc[1] & IEEE80211_FC1_PROTECTED);
+        *flags |= IWX_TX_FLAGS_CMD_RATE;
+        if (p2pProtectedUnicastData) {
+            const unsigned mcs = 5;
+            const iwx_rate *htInfo = &iwx_rates[iwx_mcs2ridx[mcs]];
+            uint32_t htFlags = iwx_get_tx_ant(sc, ni, htInfo, type, wh);
+            const uint8_t htCmdVer = iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP, IWX_TX_CMD);
+            if (htCmdVer > 8 && htCmdVer != IWX_FW_CMD_VER_UNKNOWN)
+                htFlags |= IWX_RATE_MCS_HT_MSK | uint32_t(mcs & IWX_RATE_HT_MCS_CODE_MSK);
+            else
+                htFlags |= IWX_RATE_MCS_HT_MSK_V1 | uint32_t(mcs);
+            *rate_n_flags = htole32(htFlags);
+            return htInfo;
+        }
+        ridx = IWX_RATE_6M_INDEX;
     } else if (awdlUnicastData && iwx_ridx2rate(rs, awdlDataRidx)) {
         // macOS's unicast AWDL data, not a probe: the lowest rate would limit a transfer.
         ridx = awdlDataRidx;
@@ -15883,6 +15948,14 @@ iwx_tx(struct iwx_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac, int mo
             mbuf_freem(m);
             return EACCES;
         }
+    } else if (p2pTxSending && ((p2pMgmtQueue >= 0 && monitorQueue == p2pMgmtQueue) ||
+                                (p2pDataQueue >= 0 && monitorQueue == p2pDataQueue))) {
+        if (!p2pStaAdded || p2pGen != sc->sc_generation || !getMainWorkLoop()->inGate() ||
+            sc->sc_ic.ic_opmode != IEEE80211_M_STA || sc->sc_ic.ic_state != IEEE80211_S_RUN ||
+            mbuf_next(m) || mbuf_len(m) != mbuf_pkthdr_len(m) || mbuf_len(m) < 24 || mbuf_len(m) > 2048) {
+            mbuf_freem(m);
+            return EACCES;
+        }
     } else if (awdlRx || monitorQueue >= 0) {
         auto *ic = &sc->sc_ic;
         auto *channel = sc->sc_phyctxt[0].channel;
@@ -16053,6 +16126,9 @@ iwx_tx(struct iwx_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac, int mo
 #endif
     
     if (wh->i_fc[1] & IEEE80211_FC1_PROTECTED) {
+        if (p2pTxSending) {
+            /* Hardware CCMP key on STA 4 encrypts & adds IV/PN in AX201 firmware. */
+        } else {
         k = ieee80211_get_txkey(ic, wh, ni);
         if (k->k_cipher != IEEE80211_CIPHER_CCMP) {
             if ((m = ieee80211_encrypt(ic, m, k)) == NULL)
@@ -16063,6 +16139,7 @@ iwx_tx(struct iwx_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac, int mo
         } else {
             k->k_tsc++;
             /* Hardware increments PN internally and adds IV. */
+        }
         }
     } else
         flags |= htole32(IWX_TX_FLAGS_ENCRYPT_DIS);
@@ -16192,7 +16269,7 @@ iwx_tx(struct iwx_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac, int mo
     }
     
     if (monitorQueue >= 0 && monitorQueue != awdlCoexQueue && !(awdlCh6TxQueue >= 0 && monitorQueue == awdlCh6TxQueue) &&
-        !awdlBurstSending) {   // channel 6's frames aren't the monitor's
+        !awdlBurstSending && !p2pTxSending) {   // channel 6 and P2P frames aren't the monitor's
         awdlMonitorPending = data;
         awdlTxLog("single-frame descriptor prepared queue %d index %d bytes %d\n", qid, idx, totlen);
     }
@@ -19410,7 +19487,14 @@ iwx_deauth(struct iwx_softc *sc)
     int err, generation = sc->sc_generation;
     
     splassert(IPL_NET);
-    
+
+    // Tear down any active P2P session before removing en0's PHY 0 binding/channel.
+    if (p2pOwnsMac3) {
+        p2pTeardownLocked(sc);
+        if (generation != sc->sc_generation)
+            return ENXIO;
+    }
+
     if (!isset(sc->sc_enabled_capa, IWX_UCODE_TLV_CAPA_SESSION_PROT_CMD))
         iwx_unprotect_session(sc, in);
     else {
@@ -20812,6 +20896,8 @@ awdlSchedCh6Ensure(struct iwx_softc *sc)
     const int gen = sc->sc_generation;
     if (awdlSchedCh6Off)
         return false;
+    if (p2pOwnsMac3)
+        return false;
     if (awdlSchedCh6Added && awdlSchedCh6Gen == gen) {
         if (awdlSchedCh6Tx && !awdlCh6TxOff && !(awdlCh6TxStaAdded && awdlCh6TxGen == gen))
             (void)awdlCh6TxSetup(sc);
@@ -22136,6 +22222,11 @@ awdlCoexListener(struct iwx_softc *sc, bool add)
     bind.macs[0] = htole32(IWX_FW_CMD_ID_AND_COLOR(in->in_id, in->in_color));
     for (int i = 1; i < IWX_MAX_MACS_IN_BINDING; i++)
         bind.macs[i] = htole32(IWX_FW_CTXT_INVALID);
+    // Preserve active shared-PHY0 P2P MAC 3 when AWDL toggles its coex listener on PHY 0.
+    const bool keepP2pOnPhy0 = !multi && p2pOwnsMac3 && p2pBindAdded && p2pSharedPhy0 && p2pGen == gen;
+    if (keepP2pOnPhy0) {
+        bind.macs[add ? 2 : 1] = htole32(IWX_FW_CMD_ID_AND_COLOR(kP2pMacId, 0));
+    }
     bind.lmac_id = htole32(IEEE80211_IS_CHAN_2GHZ(phy->channel) ||
                            !isset(sc->sc_enabled_capa, IWX_UCODE_TLV_CAPA_CDB_SUPPORT) ?
                            IWX_LMAC_24G_INDEX : IWX_LMAC_5G_INDEX);
@@ -22173,6 +22264,11 @@ awdlCoexListener(struct iwx_softc *sc, bool add)
             return err;
         }
         bind.macs[multi ? 0 : 1] = htole32(IWX_FW_CMD_ID_AND_COLOR(kAwdlCoexMacId, 0));
+        if (!multi) {
+            const bool p2pNow = p2pOwnsMac3 && p2pBindAdded && p2pSharedPhy0 && p2pGen == gen;
+            bind.macs[2] = p2pNow ? htole32(IWX_FW_CMD_ID_AND_COLOR(kP2pMacId, 0))
+                                  : htole32(IWX_FW_CTXT_INVALID);
+        }
         err = iwx_send_cmd_pdu_status(sc, IWX_BINDING_CONTEXT_CMD, sizeof(bind), &bind, &status);
         // A transport failure, unlike a refusal in the answer, doesn't say whether the binding exists.
         const bool bindAmbiguous = err != 0;
@@ -22230,7 +22326,10 @@ awdlCoexListener(struct iwx_softc *sc, bool add)
                 undo.action = htole32(IWX_FW_CTXT_ACTION_REMOVE);
                 undo.macs[0] = htole32(IWX_FW_CTXT_INVALID);
             } else {
-                undo.macs[1] = htole32(IWX_FW_CTXT_INVALID);
+                const bool p2pNow = p2pOwnsMac3 && p2pBindAdded && p2pSharedPhy0 && p2pGen == gen;
+                undo.macs[1] = p2pNow ? htole32(IWX_FW_CMD_ID_AND_COLOR(kP2pMacId, 0))
+                                      : htole32(IWX_FW_CTXT_INVALID);
+                undo.macs[2] = htole32(IWX_FW_CTXT_INVALID);
             }
             uint32_t undoStatus = 0;
             int undoErr = iwx_send_cmd_pdu_status(sc, IWX_BINDING_CONTEXT_CMD, sizeof(undo), &undo, &undoStatus);
@@ -22293,6 +22392,12 @@ awdlCoexListener(struct iwx_softc *sc, bool add)
         const int txErr = awdlCoexTxTeardown(sc);
         if (gen != sc->sc_generation)
             return 0;
+        if (!multi) {
+            const bool p2pNow = p2pOwnsMac3 && p2pBindAdded && p2pSharedPhy0 && p2pGen == gen;
+            bind.macs[1] = p2pNow ? htole32(IWX_FW_CMD_ID_AND_COLOR(kP2pMacId, 0))
+                                  : htole32(IWX_FW_CTXT_INVALID);
+            bind.macs[2] = htole32(IWX_FW_CTXT_INVALID);
+        }
         err = iwx_send_cmd_pdu_status(sc, IWX_BINDING_CONTEXT_CMD, sizeof(bind), &bind, &status);
         if (!err && status)
             err = EIO;
@@ -24217,6 +24322,8 @@ iwx_stop(struct _ifnet *ifp)
     awdlBaTxQueue = -1;
     awdlSchedCh6Added = false;
     awdlSchedHandleAdded = false;
+    p2pMgmtQueue = -1;
+    p2pDataQueue = -1;
     awdlSchedSpActive = false;
     awdlSchedSpAwaitStart = false;
     for (unsigned sidx = 0; sidx < ItlAWDL::kMaxPeerSlots; ++sidx) {
@@ -24227,6 +24334,15 @@ iwx_stop(struct _ifnet *ifp)
     }
     
     /* Reset soft state. */
+    if (p2pOwnsMac3) {
+        p2pMacAdded = false;
+        p2pBindAdded = false;
+        p2pSharedPhy0 = false;
+        p2pStaAdded = false;
+        p2pKeysMask = 0;
+        p2pMode = kItlP2PModeIdle;
+        p2pOwnsMac3 = false;
+    }
     
     ifp->if_flags &= ~IFF_RUNNING;
 #ifdef AIRPORT_WCL
@@ -27194,6 +27310,7 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
         // A new attach in the same loaded image starts with its timers allowed again.
         awdlStopping = false;
         awdlRawSamples = PE_parse_boot_argn("-itlawdlsamples", &dummy, sizeof(dummy));
+        p2pEnabled = !PE_parse_boot_argn("-noitlp2p", &dummy, sizeof(dummy));
         awdlCoexRx = awdlCoexProbe && itlAWDLFlag("-itlawdlcoexrx");
         awdlCoexTx = awdlCoexRx && itlAWDLFlag("-itlawdlcoextx");
         awdlCoexMulti = awdlCoexTx && itlAWDLFlag("-itlawdlcoexmulti");
@@ -27730,4 +27847,1049 @@ iwx_activate(struct iwx_softc *sc, int act)
     }
     
     return 0;
+}
+
+/* =========================================================================
+ * Intel iwx Wi-Fi Direct (P2P / Miracast) firmware engine.
+ * Allocates zero firmware resources while Idle; opt-out via -noitlp2p.
+ * ========================================================================= */
+
+static void p2pEnsureMacAddrLocked(struct iwx_softc *sc)
+{
+    bool zero = true;
+    for (int i = 0; i < 6; i++) {
+        if (p2pMacAddr[i] != 0) {
+            zero = false;
+            break;
+        }
+    }
+    if (!zero)
+        return;
+    IEEE80211_ADDR_COPY(p2pMacAddr, sc->sc_ic.ic_myaddr);
+    p2pMacAddr[0] = static_cast<uint8_t>((p2pMacAddr[0] | 0x02U) & 0xfeU);
+    p2pMacAddr[5] = static_cast<uint8_t>(p2pMacAddr[5] ^ 0x52U);
+}
+
+static bool p2pHasVendorOui(const uint8_t *buf, size_t len)
+{
+    if (!buf || len < 28)
+        return false;
+    const uint8_t subtype = buf[0] & IEEE80211_FC0_SUBTYPE_MASK;
+    // Public Action (category 0x04, action 0x09, OUI 50:6f:9a, type 0x09 = P2P)
+    if (subtype == IEEE80211_FC0_SUBTYPE_ACTION && len >= 30) {
+        if (buf[24] == 0x04 && buf[25] == 0x09 &&
+            buf[26] == 0x50 && buf[27] == 0x6f && buf[28] == 0x9a &&
+            (buf[29] == 0x09 || buf[29] == 0x0a)) {
+            return true;
+        }
+        // Vendor-specific Action (category 0x7f, OUI 50:6f:9a, type 0x09 = P2P)
+        if (buf[24] == 0x7f &&
+            buf[25] == 0x50 && buf[26] == 0x6f && buf[27] == 0x9a &&
+            (buf[28] == 0x09 || buf[28] == 0x0a)) {
+            return true;
+        }
+    }
+    // Probe Request / Probe Response / Beacon / Assoc IEs: scan for WFA P2P (0x09) or WFD (0x0a)
+    size_t off = 24;
+    if (subtype == IEEE80211_FC0_SUBTYPE_PROBE_RESP || subtype == IEEE80211_FC0_SUBTYPE_BEACON)
+        off = 36; // 24-byte MAC hdr + 12-byte fixed params
+    else if (subtype == IEEE80211_FC0_SUBTYPE_ASSOC_RESP || subtype == IEEE80211_FC0_SUBTYPE_REASSOC_RESP)
+        off = 30;
+    else if (subtype == IEEE80211_FC0_SUBTYPE_PROBE_REQ)
+        off = 24;
+    else
+        return false;
+
+    while (off + 2 <= len) {
+        const uint8_t eid = buf[off];
+        const uint8_t elen = buf[off + 1];
+        if (off + 2 + elen > len)
+            break;
+        if (eid == 0xdd && elen >= 4 &&
+            buf[off + 2] == 0x50 && buf[off + 3] == 0x6f && buf[off + 4] == 0x9a &&
+            (buf[off + 5] == 0x09 || buf[off + 5] == 0x0a)) {
+            return true;
+        }
+        off += 2 + elen;
+    }
+    return false;
+}
+
+static void p2pRingResetLocked()
+{
+    p2pRxMgmtHead = p2pRxMgmtTail = p2pRxMgmtQueued = 0;
+    p2pRxDataHead = p2pRxDataTail = p2pRxDataQueued = 0;
+}
+
+static void p2pPushMgmtLocked(const uint8_t *buf, uint32_t len, uint32_t chan, int32_t rssi)
+{
+    if (!buf || len == 0 || len > ITL_P2P_MAX_FRAME_LEN)
+        return;
+    if (p2pRxMgmtQueued == kP2pRxMgmtCap) {
+        p2pRxMgmtTail = (p2pRxMgmtTail + 1) % kP2pRxMgmtCap;
+        p2pRxMgmtQueued--;
+    }
+    struct ItlP2PFrame &slot = p2pRxMgmtRing[p2pRxMgmtHead];
+    slot.abi_version = ITL_P2P_ABI_VERSION;
+    slot.length = len;
+    slot.channel = chan;
+    slot.rssi = rssi;
+    slot.timestamp_us = awdlUptimeUS();
+    memcpy(slot.data, buf, len);
+    p2pRxMgmtHead = (p2pRxMgmtHead + 1) % kP2pRxMgmtCap;
+    p2pRxMgmtQueued++;
+    p2pRxMgmtCount++;
+}
+
+void ItlIwx::
+p2pFillStatusLocked(struct iwx_softc *sc, struct ItlP2PStatus *out)
+{
+    if (!out)
+        return;
+    memset(out, 0, sizeof(*out));
+    p2pEnsureMacAddrLocked(sc);
+    struct ieee80211com *ic = &sc->sc_ic;
+    uint32_t en0Chan = 0;
+    if (ic->ic_state == IEEE80211_S_RUN && ic->ic_bss && ic->ic_bss->ni_chan)
+        en0Chan = static_cast<uint32_t>(ieee80211_chan2ieee(ic, ic->ic_bss->ni_chan));
+
+    out->abi_version = ITL_P2P_ABI_VERSION;
+    out->enabled = p2pEnabled ? 1U : 0U;
+    out->mode = p2pMode;
+    out->en0_channel = en0Chan;
+    out->p2p_channel = p2pChannel;
+    out->shared_phy0 = p2pSharedPhy0 ? 1U : 0U;
+    out->awdl_ch6_paused = p2pOwnsMac3 ? 1U : 0U;
+    out->mac_ctx_active = p2pMacAdded ? 1U : 0U;
+    out->sta_active = p2pStaAdded ? 1U : 0U;
+    out->keys_installed = p2pKeysMask;
+    out->rx_mgmt_queued = p2pRxMgmtQueued;
+    out->rx_data_queued = p2pRxDataQueued;
+    out->tx_mgmt_count = p2pTxMgmtCount;
+    out->rx_mgmt_count = p2pRxMgmtCount;
+    out->tx_data_count = p2pTxDataCount;
+    out->rx_data_count = p2pRxDataCount;
+    out->fw_last_error = p2pFwLastErr;
+    memcpy(out->p2p_mac, p2pMacAddr, 6);
+    memcpy(out->go_bssid, p2pGoBssid, 6);
+}
+
+int ItlIwx::
+p2pSetupSharedPhy0BindingLocked(struct iwx_softc *sc, bool addP2p)
+{
+    struct ieee80211com *ic = &sc->sc_ic;
+    if (ic->ic_state != IEEE80211_S_RUN || !ic->ic_bss || !(sc->sc_flags & IWX_FLAG_BINDING_ACTIVE))
+        return ENOTCONN;
+    struct iwx_node *in = reinterpret_cast<struct iwx_node *>(ic->ic_bss);
+    struct iwx_phy_ctxt *phy0 = in->in_phyctxt;
+    if (!phy0 || !phy0->channel)
+        return EINVAL;
+
+    struct iwx_binding_cmd bind;
+    memset(&bind, 0, sizeof(bind));
+    bind.id_and_color = htole32(IWX_FW_CMD_ID_AND_COLOR(phy0->id, phy0->color));
+    bind.action = htole32(IWX_FW_CTXT_ACTION_MODIFY);
+    bind.phy = htole32(IWX_FW_CMD_ID_AND_COLOR(phy0->id, phy0->color));
+
+    int slot = 0;
+    bind.macs[slot++] = htole32(IWX_FW_CMD_ID_AND_COLOR(in->in_id, in->in_color));
+    if (awdlCoexAdded && !awdlCoexMultiActive && awdlCoexGeneration == sc->sc_generation &&
+        slot < IWX_MAX_MACS_IN_BINDING)
+        bind.macs[slot++] = htole32(IWX_FW_CMD_ID_AND_COLOR(kAwdlCoexMacId, 0));
+    if (addP2p && slot < IWX_MAX_MACS_IN_BINDING)
+        bind.macs[slot++] = htole32(IWX_FW_CMD_ID_AND_COLOR(kP2pMacId, 0));
+    while (slot < IWX_MAX_MACS_IN_BINDING)
+        bind.macs[slot++] = htole32(IWX_FW_CTXT_INVALID);
+
+    if (IEEE80211_IS_CHAN_2GHZ(phy0->channel) ||
+        !isset(sc->sc_enabled_capa, IWX_UCODE_TLV_CAPA_CDB_SUPPORT))
+        bind.lmac_id = htole32(IWX_LMAC_24G_INDEX);
+    else
+        bind.lmac_id = htole32(IWX_LMAC_5G_INDEX);
+
+    uint32_t status = 0;
+    int err = iwx_send_cmd_pdu_status(sc, IWX_BINDING_CONTEXT_CMD, sizeof(bind), &bind, &status);
+    if (!err && status != 0)
+        err = EIO;
+    if (err)
+        p2pFwLastErr = 0x51000000U | (status ? (status & 0xffffU) : (uint32_t(err) & 0xffffU));
+    return err;
+}
+
+void ItlIwx::
+p2pTeardownLocked(struct iwx_softc *sc)
+{
+    const int gen = sc->sc_generation;
+    const bool liveGen = (p2pGen == gen);
+
+    if (p2pMacAdded && liveGen) {
+        struct iwx_session_prot_cmd sp;
+        memset(&sp, 0, sizeof(sp));
+        sp.id_and_color = htole32(IWX_FW_CMD_ID_AND_COLOR(kP2pMacId, 0));
+        sp.action = htole32(IWX_FW_CTXT_ACTION_REMOVE);
+        sp.conf_id = htole32(p2pMode == kItlP2PModeDiscover
+                                 ? IWX_SESSION_PROTECT_CONF_P2P_DEVICE_DISCOV
+                                 : IWX_SESSION_PROTECT_CONF_ASSOC);
+        (void)iwx_send_cmd_pdu(sc, iwx_cmd_id(IWX_SESSION_PROTECTION_CMD, IWX_MAC_CONF_GROUP, 0),
+                               0, sizeof(sp), &sp);
+    }
+
+    if (p2pStaAdded) {
+        p2pStaAdded = false;
+        if (liveGen && gen == sc->sc_generation) {
+            if (p2pKeysMask & 1U) {
+                struct iwx_add_sta_key_cmd delKey;
+                memset(&delKey, 0, sizeof(delKey));
+                delKey.common.key_offset = 10;
+                delKey.common.key_flags = htole16(IWX_STA_KEY_NOT_VALID | IWX_STA_KEY_FLG_NO_ENC | IWX_STA_KEY_FLG_WEP_KEY_MAP);
+                delKey.common.sta_id = kP2pStaId;
+                (void)iwx_send_cmd_pdu(sc, IWX_ADD_STA_KEY, 0, sizeof(delKey), &delKey);
+            }
+            if (p2pKeysMask & 2U) {
+                struct iwx_add_sta_key_cmd delKey;
+                memset(&delKey, 0, sizeof(delKey));
+                delKey.common.key_offset = 11;
+                delKey.common.key_flags = htole16(IWX_STA_KEY_NOT_VALID | IWX_STA_KEY_FLG_NO_ENC | IWX_STA_KEY_FLG_WEP_KEY_MAP | IWX_STA_KEY_MULTICAST);
+                delKey.common.sta_id = kP2pStaId;
+                (void)iwx_send_cmd_pdu(sc, IWX_ADD_STA_KEY, 0, sizeof(delKey), &delKey);
+            }
+            const int flushErr = iwx_flush_sta_tids(sc, kP2pStaId, 0xffff);
+            struct iwx_rm_sta_cmd rm;
+            memset(&rm, 0, sizeof(rm));
+            rm.sta_id = kP2pStaId;
+            const int rmErr = (gen == sc->sc_generation)
+                ? iwx_send_cmd_pdu(sc, IWX_REMOVE_STA, 0, sizeof(rm), &rm)
+                : 0;
+            if (gen == sc->sc_generation && !flushErr && !rmErr) {
+                if (p2pMgmtQueue >= 0 && p2pMgmtQueue < int(nitems(sc->txq)))
+                    iwx_reset_tx_ring(sc, &sc->txq[p2pMgmtQueue]);
+                if (p2pDataQueue >= 0 && p2pDataQueue < int(nitems(sc->txq)))
+                    iwx_reset_tx_ring(sc, &sc->txq[p2pDataQueue]);
+                p2pMgmtQueue = -1;
+                p2pDataQueue = -1;
+            } else if (gen != sc->sc_generation) {
+                p2pMgmtQueue = -1;
+                p2pDataQueue = -1;
+            } else {
+                p2pFwLastErr = 0x52000000U | uint32_t(flushErr ? flushErr : rmErr);
+            }
+        } else {
+            p2pMgmtQueue = -1;
+            p2pDataQueue = -1;
+        }
+    }
+
+    if (p2pBindAdded) {
+        p2pBindAdded = false;
+        if (liveGen && gen == sc->sc_generation) {
+            if (p2pSharedPhy0) {
+                (void)p2pSetupSharedPhy0BindingLocked(sc, false);
+            } else {
+                struct iwx_phy_ctxt *phy2 = &sc->sc_phyctxt[kP2pPhyId];
+                struct iwx_binding_cmd bind;
+                memset(&bind, 0, sizeof(bind));
+                bind.id_and_color = htole32(IWX_FW_CMD_ID_AND_COLOR(phy2->id, phy2->color));
+                bind.action = htole32(IWX_FW_CTXT_ACTION_REMOVE);
+                bind.phy = htole32(IWX_FW_CMD_ID_AND_COLOR(phy2->id, phy2->color));
+                for (int i = 0; i < IWX_MAX_MACS_IN_BINDING; i++)
+                    bind.macs[i] = htole32(IWX_FW_CTXT_INVALID);
+                if (!phy2->channel || IEEE80211_IS_CHAN_2GHZ(phy2->channel) ||
+                    !isset(sc->sc_enabled_capa, IWX_UCODE_TLV_CAPA_CDB_SUPPORT))
+                    bind.lmac_id = htole32(IWX_LMAC_24G_INDEX);
+                else
+                    bind.lmac_id = htole32(IWX_LMAC_5G_INDEX);
+                uint32_t status = 0;
+                (void)iwx_send_cmd_pdu_status(sc, IWX_BINDING_CONTEXT_CMD, sizeof(bind), &bind, &status);
+            }
+        }
+    }
+
+    if (p2pMacAdded) {
+        p2pMacAdded = false;
+        if (liveGen && gen == sc->sc_generation) {
+            struct iwx_mac_ctx_cmd mac;
+            memset(&mac, 0, sizeof(mac));
+            mac.id_and_color = htole32(IWX_FW_CMD_ID_AND_COLOR(kP2pMacId, 0));
+            mac.action = htole32(IWX_FW_CTXT_ACTION_REMOVE);
+            (void)iwx_send_cmd_pdu(sc, IWX_MAC_CONTEXT_CMD, 0, sizeof(mac), &mac);
+        }
+    }
+
+    p2pSharedPhy0 = false;
+    p2pKeysMask = 0;
+    p2pChannel = 0;
+    p2pMode = kItlP2PModeIdle;
+    memset(p2pGoBssid, 0, sizeof(p2pGoBssid));
+    p2pRingResetLocked();
+    p2pOwnsMac3 = false;
+}
+
+bool ItlIwx::
+p2pRxTap(struct iwx_softc *sc, mbuf_t m, uint8_t chanidx, int rssi)
+{
+    if (!p2pOwnsMac3 || p2pMode == kItlP2PModeIdle || p2pGen != sc->sc_generation || !m)
+        return false;
+    const uint32_t pktLen = static_cast<uint32_t>(mbuf_pkthdr_len(m));
+    if (pktLen < 24 || pktLen > ITL_P2P_MAX_FRAME_LEN)
+        return false;
+
+    const uint8_t *buf = nullptr;
+    if (!mbuf_next(m) && mbuf_len(m) == pktLen) {
+        buf = mtod(m, const uint8_t *);
+    } else {
+        if (mbuf_copydata(m, 0, pktLen, p2pRxLinear) != 0)
+            return false;
+        buf = p2pRxLinear;
+    }
+
+    const struct ieee80211_frame *wh = reinterpret_cast<const struct ieee80211_frame *>(buf);
+    const uint8_t type = wh->i_fc[0] & IEEE80211_FC0_TYPE_MASK;
+    const uint8_t subtype = wh->i_fc[0] & IEEE80211_FC0_SUBTYPE_MASK;
+
+    if (type == IEEE80211_FC0_TYPE_MGT) {
+        const bool toUs = IEEE80211_ADDR_EQ(wh->i_addr1, p2pMacAddr);
+        // Once encrypted data path is active, skip broadcast GO beacons (keeps RX mgmt ring quiet during streaming).
+        if (p2pMode == kItlP2PModeClientConnected && subtype == IEEE80211_FC0_SUBTYPE_BEACON && !toUs)
+            return false;
+        const bool fromGo = (p2pMode >= kItlP2PModeClientConnecting) &&
+                            (IEEE80211_ADDR_EQ(wh->i_addr2, p2pGoBssid) ||
+                             IEEE80211_ADDR_EQ(wh->i_addr3, p2pGoBssid));
+        const bool p2pDiscoverMatch = (p2pMode == kItlP2PModeDiscover) &&
+                                      (chanidx == p2pChannel) &&
+                                      p2pHasVendorOui(buf, pktLen);
+        if (!toUs && !fromGo && !p2pDiscoverMatch)
+            return false;
+
+        p2pPushMgmtLocked(buf, pktLen, chanidx, rssi);
+        // Consume frames addressed specifically to our P2P MAC or on our private PHY 2 channel.
+        // On shared PHY 0, keep broadcast beacons flowing to en0 as well.
+        return toUs || (!p2pSharedPhy0 && chanidx == p2pChannel);
+    }
+
+    if (type == IEEE80211_FC0_TYPE_DATA && p2pMode >= kItlP2PModeClientConnecting) {
+        if (subtype & IEEE80211_FC0_SUBTYPE_NODATA)
+            return false;
+        if ((wh->i_fc[1] & IEEE80211_FC1_DIR_MASK) != IEEE80211_FC1_DIR_FROMDS)
+            return false;
+        if (!IEEE80211_ADDR_EQ(wh->i_addr2, p2pGoBssid))
+            return false;
+        const bool toUs = IEEE80211_ADDR_EQ(wh->i_addr1, p2pMacAddr);
+        const bool isMcast = IEEE80211_IS_MULTICAST(wh->i_addr1);
+        if (!toUs && !isMcast)
+            return false;
+
+        uint32_t off = ieee80211_get_hdrlen(wh);
+        if (wh->i_fc[1] & IEEE80211_FC1_PROTECTED)
+            off += IEEE80211_CCMP_HDRLEN;
+        if (off + 8 > pktLen)
+            return true;
+
+        // Expect RFC 1042 LLC/SNAP: AA AA 03 00 00 00 <EtherType:2>
+        if (buf[off] != 0xaa || buf[off + 1] != 0xaa || buf[off + 2] != 0x03 ||
+            buf[off + 3] != 0x00 || buf[off + 4] != 0x00 || buf[off + 5] != 0x00)
+            return true;
+
+        const uint16_t ethType = static_cast<uint16_t>((uint16_t(buf[off + 6]) << 8) | buf[off + 7]);
+        const uint8_t *payload = buf + off + 8;
+        uint32_t payloadLen = pktLen - (off + 8);
+
+        // Trim trailing 8-byte CCMP MIC if firmware kept it appended on protected RX frames.
+        if (wh->i_fc[1] & IEEE80211_FC1_PROTECTED) {
+            if (ethType == 0x0800 && payloadLen >= 20) {
+                const uint16_t ipTot = static_cast<uint16_t>((uint16_t(payload[2]) << 8) | payload[3]);
+                if (ipTot >= 20 && uint32_t(ipTot) + 8U == payloadLen)
+                    payloadLen = ipTot;
+            } else if (ethType == 0x888e && payloadLen >= 4) {
+                const uint16_t eapolBody = static_cast<uint16_t>((uint16_t(payload[2]) << 8) | payload[3]);
+                if (uint32_t(eapolBody) + 4U + 8U == payloadLen)
+                    payloadLen = uint32_t(eapolBody) + 4U;
+            }
+        }
+
+        if (14U + payloadLen > ITL_P2P_MAX_FRAME_LEN)
+            return true;
+
+        // Write 802.3 frame directly into RX ring slot (zero stack buffer, zero extra memcpy).
+        if (p2pRxDataQueued == kP2pRxDataCap) {
+            p2pRxDataTail = (p2pRxDataTail + 1) % kP2pRxDataCap;
+            p2pRxDataQueued--;
+        }
+        struct ItlP2PFrame &slot = p2pRxDataRing[p2pRxDataHead];
+        slot.abi_version = ITL_P2P_ABI_VERSION;
+        slot.length = 14U + payloadLen;
+        slot.channel = chanidx;
+        slot.rssi = rssi;
+        slot.timestamp_us = awdlUptimeUS();
+        memcpy(slot.data, wh->i_addr1, 6);     // DA
+        memcpy(slot.data + 6, wh->i_addr3, 6); // SA
+        slot.data[12] = buf[off + 6];
+        slot.data[13] = buf[off + 7];
+        if (payloadLen > 0)
+            memcpy(slot.data + 14, payload, payloadLen);
+        p2pRxDataHead = (p2pRxDataHead + 1) % kP2pRxDataCap;
+        p2pRxDataQueued++;
+        p2pRxDataCount++;
+        return true;
+    }
+
+    return false;
+}
+
+IOReturn ItlIwx::
+p2pGetStatus(struct ItlP2PStatus *out)
+{
+    if (!out)
+        return kIOReturnBadArgument;
+    if (!getMainWorkLoop()->inGate()) {
+        return getMainCommandGate()->runAction(
+            [](OSObject *, void *arg0, void *arg1, void *, void *) -> IOReturn {
+                return static_cast<ItlIwx *>(arg0)->p2pGetStatus(static_cast<struct ItlP2PStatus *>(arg1));
+            }, this, out);
+    }
+    p2pFillStatusLocked(&com, out);
+    return kIOReturnSuccess;
+}
+
+IOReturn ItlIwx::
+p2pSetMode(const struct ItlP2PModeRequest *req, struct ItlP2PStatus *out)
+{
+    if (!req || !out)
+        return kIOReturnBadArgument;
+    if (!p2pEnabled)
+        return kIOReturnUnsupported;
+    if (!getMainWorkLoop()->inGate()) {
+        struct Args { const struct ItlP2PModeRequest *req; struct ItlP2PStatus *out; } args = {req, out};
+        return getMainCommandGate()->runAction(
+            [](OSObject *, void *arg0, void *arg1, void *, void *) -> IOReturn {
+                auto *a = static_cast<Args *>(arg1);
+                return static_cast<ItlIwx *>(arg0)->p2pSetMode(a->req, a->out);
+            }, this, &args);
+    }
+
+    struct iwx_softc *sc = &com;
+    struct ieee80211com *ic = &sc->sc_ic;
+    p2pEnsureMacAddrLocked(sc);
+
+    if (req->mode == kItlP2PModeIdle) {
+        p2pTeardownLocked(sc);
+        p2pFwLastErr = 0;
+        p2pFillStatusLocked(sc, out);
+        return kIOReturnSuccess;
+    }
+
+    if (req->mode != kItlP2PModeDiscover) {
+        p2pFillStatusLocked(sc, out);
+        return kIOReturnBadArgument;
+    }
+
+    if (ic->ic_state != IEEE80211_S_RUN || !ic->ic_bss || !ic->ic_bss->ni_chan) {
+        p2pFwLastErr = 0x10000001U;
+        p2pFillStatusLocked(sc, out);
+        return kIOReturnNotReady;
+    }
+
+    const uint32_t chanNum = req->channel ? req->channel : 11U;
+    if (chanNum >= nitems(ic->ic_channels) || !ic->ic_channels[chanNum].ic_flags) {
+        p2pFwLastErr = 0x10000002U;
+        p2pFillStatusLocked(sc, out);
+        return kIOReturnBadArgument;
+    }
+
+    uint32_t dwellMs = req->dwell_ms ? req->dwell_ms : 1000U;
+    if (dwellMs < 200U) dwellMs = 200U;
+    if (dwellMs > 3000U) dwellMs = 3000U;
+
+    const int gen = sc->sc_generation;
+
+    // Fast path: already in Discover on the requested channel -> refresh session protection window!
+    if (p2pOwnsMac3 && p2pMode == kItlP2PModeDiscover && p2pMacAdded && p2pStaAdded &&
+        p2pGen == gen && p2pChannel == chanNum) {
+        struct iwx_session_prot_cmd sp;
+        memset(&sp, 0, sizeof(sp));
+        sp.id_and_color = htole32(IWX_FW_CMD_ID_AND_COLOR(kP2pMacId, 0));
+        sp.action = htole32(IWX_FW_CTXT_ACTION_ADD);
+        sp.duration_tu = htole32(dwellMs);
+        sp.conf_id = htole32(IWX_SESSION_PROTECT_CONF_P2P_DEVICE_DISCOV);
+        const int spErr = iwx_send_cmd_pdu(
+            sc, iwx_cmd_id(IWX_SESSION_PROTECTION_CMD, IWX_MAC_CONF_GROUP, 0), 0, sizeof(sp), &sp);
+        if (spErr)
+            p2pFwLastErr = 0x53000000U | uint32_t(spErr);
+        p2pFillStatusLocked(sc, out);
+        return spErr ? kIOReturnIOError : kIOReturnSuccess;
+    }
+
+    // Tear down any previous P2P state and cleanly park AWDL ch6 before borrowing MAC 3 / PHY 2.
+    p2pTeardownLocked(sc);
+    awdlSchedCh6Remove(sc);
+    if (gen != sc->sc_generation) {
+        p2pFillStatusLocked(sc, out);
+        return kIOReturnAborted;
+    }
+
+    p2pOwnsMac3 = true;
+    p2pGen = gen;
+    p2pFwLastErr = 0;
+
+    struct ieee80211_channel *target = &ic->ic_channels[chanNum];
+    const uint32_t en0Chan = static_cast<uint32_t>(ieee80211_chan2ieee(ic, ic->ic_bss->ni_chan));
+    const bool sharePhy0 = (chanNum == en0Chan);
+
+    int err = 0;
+    if (!sharePhy0) {
+        struct iwx_phy_ctxt *phy2 = &sc->sc_phyctxt[kP2pPhyId];
+        phy2->channel = target;
+        err = iwx_phy_ctxt_cmd(sc, phy2, 1, 1, IWX_FW_CTXT_ACTION_MODIFY, 0);
+        if (gen != sc->sc_generation || err) {
+            p2pFwLastErr = 0x54000000U | uint32_t(err);
+            p2pTeardownLocked(sc);
+            p2pFillStatusLocked(sc, out);
+            return kIOReturnIOError;
+        }
+    }
+
+    struct iwx_mac_ctx_cmd mac;
+    memset(&mac, 0, sizeof(mac));
+    mac.id_and_color = htole32(IWX_FW_CMD_ID_AND_COLOR(kP2pMacId, 0));
+    mac.action = htole32(IWX_FW_CTXT_ACTION_ADD);
+    mac.mac_type = htole32(IWX_FW_MAC_TYPE_P2P_DEVICE);
+    mac.tsf_id = htole32(IWX_TSF_ID_B);
+    IEEE80211_ADDR_COPY(mac.node_addr, p2pMacAddr);
+    IEEE80211_ADDR_COPY(mac.bssid_addr, etheranyaddr);
+    mac.cck_rates = htole32(0x0f);
+    mac.ofdm_rates = htole32(0x15);
+    mac.filter_flags = htole32(IWX_MAC_FILTER_IN_PROMISC |
+                               IWX_MAC_FILTER_IN_CONTROL_AND_MGMT |
+                               IWX_MAC_FILTER_ACCEPT_GRP |
+                               IWX_MAC_FILTER_IN_PROBE_REQUEST |
+                               IWX_MAC_FILTER_IN_BEACON);
+    err = iwx_send_cmd_pdu(sc, IWX_MAC_CONTEXT_CMD, 0, sizeof(mac), &mac);
+    if (gen != sc->sc_generation || err) {
+        p2pFwLastErr = 0x55000000U | uint32_t(err);
+        p2pTeardownLocked(sc);
+        p2pFillStatusLocked(sc, out);
+        return kIOReturnIOError;
+    }
+    p2pMacAdded = true;
+
+    if (sharePhy0) {
+        err = p2pSetupSharedPhy0BindingLocked(sc, true);
+    } else {
+        struct iwx_phy_ctxt *phy2 = &sc->sc_phyctxt[kP2pPhyId];
+        struct iwx_binding_cmd bind;
+        memset(&bind, 0, sizeof(bind));
+        bind.id_and_color = htole32(IWX_FW_CMD_ID_AND_COLOR(phy2->id, phy2->color));
+        bind.action = htole32(IWX_FW_CTXT_ACTION_ADD);
+        bind.phy = htole32(IWX_FW_CMD_ID_AND_COLOR(phy2->id, phy2->color));
+        bind.macs[0] = htole32(IWX_FW_CMD_ID_AND_COLOR(kP2pMacId, 0));
+        for (int i = 1; i < IWX_MAX_MACS_IN_BINDING; i++)
+            bind.macs[i] = htole32(IWX_FW_CTXT_INVALID);
+        if (IEEE80211_IS_CHAN_2GHZ(target) ||
+            !isset(sc->sc_enabled_capa, IWX_UCODE_TLV_CAPA_CDB_SUPPORT))
+            bind.lmac_id = htole32(IWX_LMAC_24G_INDEX);
+        else
+            bind.lmac_id = htole32(IWX_LMAC_5G_INDEX);
+        uint32_t status = 0;
+        err = iwx_send_cmd_pdu_status(sc, IWX_BINDING_CONTEXT_CMD, sizeof(bind), &bind, &status);
+        if (!err && status != 0)
+            err = EIO;
+        if (err)
+            p2pFwLastErr = 0x56000000U | (status ? (status & 0xffffU) : (uint32_t(err) & 0xffffU));
+    }
+    if (gen != sc->sc_generation || err) {
+        p2pTeardownLocked(sc);
+        p2pFillStatusLocked(sc, out);
+        return kIOReturnIOError;
+    }
+    p2pBindAdded = true;
+    p2pSharedPhy0 = sharePhy0;
+
+    struct iwx_add_sta_cmd sta;
+    memset(&sta, 0, sizeof(sta));
+    sta.sta_id = kP2pStaId;
+    sta.station_type = IWX_STA_GENERAL_PURPOSE;
+    sta.mac_id_n_color = htole32(IWX_FW_CMD_ID_AND_COLOR(kP2pMacId, 0));
+    IEEE80211_ADDR_COPY(&sta.addr, etheranyaddr);
+    sta.tid_disable_tx = htole16(0xffff);
+    sta.station_flags = htole32(IWX_STA_FLG_FAT_EN_20MHZ | IWX_STA_FLG_MIMO_EN_SISO);
+    sta.station_flags_msk = htole32(IWX_STA_FLG_FAT_EN_MSK | IWX_STA_FLG_MIMO_EN_MSK);
+    uint32_t staStatus = IWX_ADD_STA_SUCCESS;
+    err = iwx_send_cmd_pdu_status(sc, IWX_ADD_STA, sizeof(sta), &sta, &staStatus);
+    if (!err && (staStatus & IWX_ADD_STA_STATUS_MASK) != IWX_ADD_STA_SUCCESS)
+        err = EIO;
+    if (gen != sc->sc_generation || err) {
+        p2pFwLastErr = 0x57000000U | ((staStatus & 0xffU) << 8) | (uint32_t(err) & 0xffU);
+        p2pTeardownLocked(sc);
+        p2pFillStatusLocked(sc, out);
+        return kIOReturnIOError;
+    }
+    p2pStaAdded = true;
+
+    const int mgmtQ = iwx_tvqm_enable_txq(sc, IWX_MGMT_TID, 0, IWX_DEFAULT_QUEUE_SIZE, kP2pStaId);
+    if (gen != sc->sc_generation || mgmtQ < 0) {
+        p2pFwLastErr = 0x58000000U | uint32_t(mgmtQ < 0 ? -mgmtQ : 0xff);
+        p2pTeardownLocked(sc);
+        p2pFillStatusLocked(sc, out);
+        return kIOReturnIOError;
+    }
+    p2pMgmtQueue = mgmtQ;
+    p2pChannel = chanNum;
+    p2pMode = kItlP2PModeDiscover;
+
+    // Request firmware dwell window on P2P listen channel so AX201 switches smoothly to ch 11.
+    if (!sharePhy0) {
+        struct iwx_session_prot_cmd sp;
+        memset(&sp, 0, sizeof(sp));
+        sp.id_and_color = htole32(IWX_FW_CMD_ID_AND_COLOR(kP2pMacId, 0));
+        sp.action = htole32(IWX_FW_CTXT_ACTION_ADD);
+        sp.duration_tu = htole32(dwellMs);
+        sp.conf_id = htole32(IWX_SESSION_PROTECT_CONF_P2P_DEVICE_DISCOV);
+        const int spErr = iwx_send_cmd_pdu(
+            sc, iwx_cmd_id(IWX_SESSION_PROTECTION_CMD, IWX_MAC_CONF_GROUP, 0), 0, sizeof(sp), &sp);
+        if (spErr)
+            p2pFwLastErr = 0x59000000U | uint32_t(spErr);
+    }
+
+    XYLog("ForbiddenItlwm P2P: Discover active ch=%u sharedPhy0=%d mgmtQ=%d mac=%02x:%02x:%02x:%02x:%02x:%02x\n",
+          p2pChannel, p2pSharedPhy0 ? 1 : 0, p2pMgmtQueue,
+          p2pMacAddr[0], p2pMacAddr[1], p2pMacAddr[2], p2pMacAddr[3], p2pMacAddr[4], p2pMacAddr[5]);
+    p2pFillStatusLocked(sc, out);
+    return kIOReturnSuccess;
+}
+
+IOReturn ItlIwx::
+p2pConnectGO(const struct ItlP2PConnectGORequest *req)
+{
+    if (!req)
+        return kIOReturnBadArgument;
+    if (!p2pEnabled)
+        return kIOReturnUnsupported;
+    if (!getMainWorkLoop()->inGate()) {
+        return getMainCommandGate()->runAction(
+            [](OSObject *, void *arg0, void *arg1, void *, void *) -> IOReturn {
+                return static_cast<ItlIwx *>(arg0)->p2pConnectGO(
+                    static_cast<const struct ItlP2PConnectGORequest *>(arg1));
+            }, this, const_cast<struct ItlP2PConnectGORequest *>(req));
+    }
+
+    struct iwx_softc *sc = &com;
+    struct ieee80211com *ic = &sc->sc_ic;
+    p2pEnsureMacAddrLocked(sc);
+
+    if (ic->ic_state != IEEE80211_S_RUN || !ic->ic_bss || !ic->ic_bss->ni_chan) {
+        p2pFwLastErr = 0x20000001U;
+        return kIOReturnNotReady;
+    }
+
+    const uint32_t chanNum = req->channel;
+    if (chanNum == 0 || chanNum >= nitems(ic->ic_channels) || !ic->ic_channels[chanNum].ic_flags) {
+        p2pFwLastErr = 0x20000002U;
+        return kIOReturnBadArgument;
+    }
+
+    const int gen = sc->sc_generation;
+    p2pTeardownLocked(sc);
+    awdlSchedCh6Remove(sc);
+    if (gen != sc->sc_generation)
+        return kIOReturnAborted;
+
+    p2pOwnsMac3 = true;
+    p2pGen = gen;
+    p2pFwLastErr = 0;
+
+    struct ieee80211_channel *target = &ic->ic_channels[chanNum];
+    const uint32_t en0Chan = static_cast<uint32_t>(ieee80211_chan2ieee(ic, ic->ic_bss->ni_chan));
+    const bool sharePhy0 = (chanNum == en0Chan);
+
+    int err = 0;
+    if (!sharePhy0) {
+        struct iwx_phy_ctxt *phy2 = &sc->sc_phyctxt[kP2pPhyId];
+        phy2->channel = target;
+        err = iwx_phy_ctxt_cmd(sc, phy2, 1, 1, IWX_FW_CTXT_ACTION_MODIFY, 0);
+        if (gen != sc->sc_generation || err) {
+            p2pFwLastErr = 0x61000000U | uint32_t(err);
+            p2pTeardownLocked(sc);
+            return kIOReturnIOError;
+        }
+    }
+
+    struct iwx_mac_ctx_cmd mac;
+    memset(&mac, 0, sizeof(mac));
+    mac.id_and_color = htole32(IWX_FW_CMD_ID_AND_COLOR(kP2pMacId, 0));
+    mac.action = htole32(IWX_FW_CTXT_ACTION_ADD);
+    mac.mac_type = htole32(IWX_FW_MAC_TYPE_P2P_STA);
+    mac.tsf_id = htole32(IWX_TSF_ID_B);
+    IEEE80211_ADDR_COPY(mac.node_addr, p2pMacAddr);
+    IEEE80211_ADDR_COPY(mac.bssid_addr, req->go_bssid);
+    mac.cck_rates = htole32(0x0f);
+    mac.ofdm_rates = htole32(0x15);
+    mac.filter_flags = htole32(IWX_MAC_FILTER_IN_CONTROL_AND_MGMT |
+                               IWX_MAC_FILTER_ACCEPT_GRP |
+                               IWX_MAC_FILTER_IN_BEACON);
+    mac.sta.is_assoc = htole32(0);
+    mac.sta.bi = htole32(100);
+    mac.sta.bi_reciprocal = htole32(iwx_reciprocal(100));
+    mac.sta.dtim_interval = htole32(100);
+    mac.sta.dtim_reciprocal = htole32(iwx_reciprocal(100));
+    mac.sta.listen_interval = htole32(10);
+    mac.sta.assoc_id = htole32(1);
+
+    err = iwx_send_cmd_pdu(sc, IWX_MAC_CONTEXT_CMD, 0, sizeof(mac), &mac);
+    if (gen != sc->sc_generation || err) {
+        p2pFwLastErr = 0x62000000U | uint32_t(err);
+        p2pTeardownLocked(sc);
+        return kIOReturnIOError;
+    }
+    p2pMacAdded = true;
+
+    if (sharePhy0) {
+        err = p2pSetupSharedPhy0BindingLocked(sc, true);
+    } else {
+        struct iwx_phy_ctxt *phy2 = &sc->sc_phyctxt[kP2pPhyId];
+        struct iwx_binding_cmd bind;
+        memset(&bind, 0, sizeof(bind));
+        bind.id_and_color = htole32(IWX_FW_CMD_ID_AND_COLOR(phy2->id, phy2->color));
+        bind.action = htole32(IWX_FW_CTXT_ACTION_ADD);
+        bind.phy = htole32(IWX_FW_CMD_ID_AND_COLOR(phy2->id, phy2->color));
+        bind.macs[0] = htole32(IWX_FW_CMD_ID_AND_COLOR(kP2pMacId, 0));
+        for (int i = 1; i < IWX_MAX_MACS_IN_BINDING; i++)
+            bind.macs[i] = htole32(IWX_FW_CTXT_INVALID);
+        if (IEEE80211_IS_CHAN_2GHZ(target) ||
+            !isset(sc->sc_enabled_capa, IWX_UCODE_TLV_CAPA_CDB_SUPPORT))
+            bind.lmac_id = htole32(IWX_LMAC_24G_INDEX);
+        else
+            bind.lmac_id = htole32(IWX_LMAC_5G_INDEX);
+        uint32_t status = 0;
+        err = iwx_send_cmd_pdu_status(sc, IWX_BINDING_CONTEXT_CMD, sizeof(bind), &bind, &status);
+        if (!err && status != 0)
+            err = EIO;
+        if (err)
+            p2pFwLastErr = 0x63000000U | (status ? (status & 0xffffU) : (uint32_t(err) & 0xffffU));
+    }
+    if (gen != sc->sc_generation || err) {
+        p2pTeardownLocked(sc);
+        return kIOReturnIOError;
+    }
+    p2pBindAdded = true;
+    p2pSharedPhy0 = sharePhy0;
+
+    struct iwx_add_sta_cmd sta;
+    memset(&sta, 0, sizeof(sta));
+    sta.sta_id = kP2pStaId;
+    sta.station_type = IWX_STA_LINK;
+    sta.mac_id_n_color = htole32(IWX_FW_CMD_ID_AND_COLOR(kP2pMacId, 0));
+    IEEE80211_ADDR_COPY(&sta.addr, req->go_bssid);
+    sta.tid_disable_tx = htole16(0xffff);
+    uint32_t fatFlags = IWX_STA_FLG_FAT_EN_20MHZ;
+    if (req->bandwidth_mhz >= 40)
+        fatFlags |= IWX_STA_FLG_FAT_EN_40MHZ;
+    if (req->bandwidth_mhz >= 80)
+        fatFlags |= IWX_STA_FLG_FAT_EN_80MHZ;
+    sta.station_flags = htole32(fatFlags | IWX_STA_FLG_MIMO_EN_SISO);
+    sta.station_flags_msk = htole32(IWX_STA_FLG_FAT_EN_MSK | IWX_STA_FLG_MIMO_EN_MSK);
+    uint32_t staStatus = IWX_ADD_STA_SUCCESS;
+    err = iwx_send_cmd_pdu_status(sc, IWX_ADD_STA, sizeof(sta), &sta, &staStatus);
+    if (!err && (staStatus & IWX_ADD_STA_STATUS_MASK) != IWX_ADD_STA_SUCCESS)
+        err = EIO;
+    if (gen != sc->sc_generation || err) {
+        p2pFwLastErr = 0x64000000U | ((staStatus & 0xffU) << 8) | (uint32_t(err) & 0xffU);
+        p2pTeardownLocked(sc);
+        return kIOReturnIOError;
+    }
+    p2pStaAdded = true;
+
+    const int mgmtQ = iwx_tvqm_enable_txq(sc, IWX_MGMT_TID, 0, IWX_DEFAULT_QUEUE_SIZE, kP2pStaId);
+    if (gen != sc->sc_generation || mgmtQ < 0) {
+        p2pFwLastErr = 0x65000000U | uint32_t(mgmtQ < 0 ? -mgmtQ : 0xff);
+        p2pTeardownLocked(sc);
+        return kIOReturnIOError;
+    }
+    p2pMgmtQueue = mgmtQ;
+
+    const int dataQ = iwx_tvqm_enable_txq(sc, 0, 0, IWX_DEFAULT_QUEUE_SIZE, kP2pStaId);
+    if (gen != sc->sc_generation || dataQ < 0) {
+        p2pFwLastErr = 0x66000000U | uint32_t(dataQ < 0 ? -dataQ : 0xff);
+        p2pTeardownLocked(sc);
+        return kIOReturnIOError;
+    }
+    p2pDataQueue = dataQ;
+    p2pChannel = chanNum;
+    p2pMode = kItlP2PModeClientConnecting;
+    memcpy(p2pGoBssid, req->go_bssid, 6);
+
+    if (!sharePhy0) {
+        struct iwx_session_prot_cmd sp;
+        memset(&sp, 0, sizeof(sp));
+        sp.id_and_color = htole32(IWX_FW_CMD_ID_AND_COLOR(kP2pMacId, 0));
+        sp.action = htole32(IWX_FW_CTXT_ACTION_ADD);
+        sp.duration_tu = htole32(1500U);
+        sp.conf_id = htole32(IWX_SESSION_PROTECT_CONF_ASSOC);
+        (void)iwx_send_cmd_pdu(sc, iwx_cmd_id(IWX_SESSION_PROTECTION_CMD, IWX_MAC_CONF_GROUP, 0),
+                               0, sizeof(sp), &sp);
+    }
+
+    XYLog("ForbiddenItlwm P2P: ClientConnecting ch=%u sharedPhy0=%d mgmtQ=%d dataQ=%d GO=%02x:%02x:%02x:%02x:%02x:%02x\n",
+          p2pChannel, p2pSharedPhy0 ? 1 : 0, p2pMgmtQueue, p2pDataQueue,
+          p2pGoBssid[0], p2pGoBssid[1], p2pGoBssid[2], p2pGoBssid[3], p2pGoBssid[4], p2pGoBssid[5]);
+    return kIOReturnSuccess;
+}
+
+IOReturn ItlIwx::
+p2pInstallKey(const struct ItlP2PKeyRequest *req)
+{
+    if (!req || req->key_len != 16 || req->key_index > 3)
+        return kIOReturnBadArgument;
+    if (!p2pEnabled)
+        return kIOReturnUnsupported;
+    if (!getMainWorkLoop()->inGate()) {
+        return getMainCommandGate()->runAction(
+            [](OSObject *, void *arg0, void *arg1, void *, void *) -> IOReturn {
+                return static_cast<ItlIwx *>(arg0)->p2pInstallKey(
+                    static_cast<const struct ItlP2PKeyRequest *>(arg1));
+            }, this, const_cast<struct ItlP2PKeyRequest *>(req));
+    }
+
+    struct iwx_softc *sc = &com;
+    if (!p2pStaAdded || !p2pMacAdded || p2pGen != sc->sc_generation ||
+        p2pMode < kItlP2PModeClientConnecting)
+        return kIOReturnNotReady;
+
+    const bool isGroup = (req->key_type == kItlP2PKeyTypeGroupCCMP);
+    if (req->key_type != kItlP2PKeyTypePairwiseCCMP && !isGroup)
+        return kIOReturnBadArgument;
+
+    struct iwx_add_sta_key_cmd cmd;
+    memset(&cmd, 0, sizeof(cmd));
+    uint16_t keyFlags = IWX_STA_KEY_FLG_CCM | IWX_STA_KEY_FLG_WEP_KEY_MAP |
+                        static_cast<uint16_t>((uint32_t(req->key_index) << IWX_STA_KEY_FLG_KEYID_POS) &
+                                              IWX_STA_KEY_FLG_KEYID_MSK);
+    if (isGroup) {
+        // Dedicated hardware key table slots 10 (PTK) and 11 (GTK), keeping en0's slots 0/1 untouched.
+        cmd.common.key_offset = 11;
+        keyFlags |= IWX_STA_KEY_MULTICAST;
+    } else {
+        cmd.common.key_offset = 10;
+    }
+    cmd.common.key_flags = htole16(keyFlags);
+    cmd.common.sta_id = kP2pStaId;
+    memcpy(cmd.common.key, req->key, 16);
+    cmd.transmit_seq_cnt = htole64(1ULL);
+
+    const int err = iwx_send_cmd_pdu(sc, IWX_ADD_STA_KEY, 0, sizeof(cmd), &cmd);
+    if (err) {
+        p2pFwLastErr = 0x67000000U | uint32_t(err);
+        return kIOReturnIOError;
+    }
+
+    if (isGroup) {
+        p2pKeysMask |= 2U;
+    } else {
+        p2pKeysMask |= 1U;
+        p2pMode = kItlP2PModeClientConnected;
+        // Mark MAC 3 as associated so firmware enables full P2P STA data path.
+        struct iwx_mac_ctx_cmd mac;
+        memset(&mac, 0, sizeof(mac));
+        mac.id_and_color = htole32(IWX_FW_CMD_ID_AND_COLOR(kP2pMacId, 0));
+        mac.action = htole32(IWX_FW_CTXT_ACTION_MODIFY);
+        mac.mac_type = htole32(IWX_FW_MAC_TYPE_P2P_STA);
+        mac.tsf_id = htole32(IWX_TSF_ID_B);
+        IEEE80211_ADDR_COPY(mac.node_addr, p2pMacAddr);
+        IEEE80211_ADDR_COPY(mac.bssid_addr, p2pGoBssid);
+        mac.cck_rates = htole32(0x0f);
+        mac.ofdm_rates = htole32(0x15);
+        mac.filter_flags = htole32(IWX_MAC_FILTER_IN_CONTROL_AND_MGMT |
+                                   IWX_MAC_FILTER_ACCEPT_GRP);
+        mac.sta.is_assoc = htole32(1);
+        mac.sta.bi = htole32(100);
+        mac.sta.bi_reciprocal = htole32(iwx_reciprocal(100));
+        mac.sta.dtim_interval = htole32(100);
+        mac.sta.dtim_reciprocal = htole32(iwx_reciprocal(100));
+        mac.sta.listen_interval = htole32(10);
+        mac.sta.assoc_id = htole32(1);
+        (void)iwx_send_cmd_pdu(sc, IWX_MAC_CONTEXT_CMD, 0, sizeof(mac), &mac);
+    }
+
+    XYLog("ForbiddenItlwm P2P: Installed %s CCMP key idx=%u keysMask=0x%x\n",
+          isGroup ? "GTK" : "PTK", req->key_index, p2pKeysMask);
+    return kIOReturnSuccess;
+}
+
+IOReturn ItlIwx::
+p2pTxMgmt(const struct ItlP2PFrame *frame)
+{
+    if (!frame || frame->length < 24 || frame->length > ITL_P2P_MAX_FRAME_LEN)
+        return kIOReturnBadArgument;
+    if (!p2pEnabled)
+        return kIOReturnUnsupported;
+    if (!getMainWorkLoop()->inGate()) {
+        return getMainCommandGate()->runAction(
+            [](OSObject *, void *arg0, void *arg1, void *, void *) -> IOReturn {
+                return static_cast<ItlIwx *>(arg0)->p2pTxMgmt(
+                    static_cast<const struct ItlP2PFrame *>(arg1));
+            }, this, const_cast<struct ItlP2PFrame *>(frame));
+    }
+
+    struct iwx_softc *sc = &com;
+    struct ieee80211com *ic = &sc->sc_ic;
+    if (!p2pStaAdded || p2pGen != sc->sc_generation || p2pMgmtQueue < 0 ||
+        ic->ic_state != IEEE80211_S_RUN || !ic->ic_bss)
+        return kIOReturnNotReady;
+
+    // Validate 802.11 Management frame type and enforce our own P2P source MAC in addr2.
+    if ((frame->data[0] & IEEE80211_FC0_TYPE_MASK) != IEEE80211_FC0_TYPE_MGT)
+        return kIOReturnBadArgument;
+
+    unsigned int chunks = 1;
+    mbuf_t m = nullptr;
+    if (mbuf_allocpacket(MBUF_DONTWAIT, frame->length, &chunks, &m) != 0 || !m ||
+        mbuf_next(m) || mbuf_maxlen(m) < frame->length) {
+        if (m)
+            mbuf_freem(m);
+        return kIOReturnNoMemory;
+    }
+    memcpy(mbuf_data(m), frame->data, frame->length);
+    mbuf_setlen(m, frame->length);
+    mbuf_pkthdr_setlen(m, frame->length);
+    // Stamp our locally-administered P2P MAC in SA (addr2).
+    memcpy(mtod(m, uint8_t *) + 10, p2pMacAddr, 6);
+
+    struct ieee80211_node *node = ieee80211_ref_node(ic->ic_bss);
+    p2pTxSending = true;
+    const int err = iwx_tx(sc, m, node, EDCA_AC_BE, p2pMgmtQueue);
+    p2pTxSending = false;
+    if (err) {
+        ieee80211_release_node(ic, node);
+        p2pFwLastErr = 0x68000000U | uint32_t(err);
+        return (err == ENOBUFS) ? kIOReturnBusy : kIOReturnIOError;
+    }
+    p2pTxMgmtCount++;
+    return kIOReturnSuccess;
+}
+
+IOReturn ItlIwx::
+p2pTxData(const struct ItlP2PFrame *frame)
+{
+    if (!frame || frame->length < 14 || frame->length > (ITL_P2P_MAX_FRAME_LEN - 34))
+        return kIOReturnBadArgument;
+    if (!p2pEnabled)
+        return kIOReturnUnsupported;
+    if (!getMainWorkLoop()->inGate()) {
+        return getMainCommandGate()->runAction(
+            [](OSObject *, void *arg0, void *arg1, void *, void *) -> IOReturn {
+                return static_cast<ItlIwx *>(arg0)->p2pTxData(
+                    static_cast<const struct ItlP2PFrame *>(arg1));
+            }, this, const_cast<struct ItlP2PFrame *>(frame));
+    }
+
+    struct iwx_softc *sc = &com;
+    struct ieee80211com *ic = &sc->sc_ic;
+    if (!p2pStaAdded || p2pGen != sc->sc_generation || p2pDataQueue < 0 ||
+        p2pMode < kItlP2PModeClientConnecting ||
+        ic->ic_state != IEEE80211_S_RUN || !ic->ic_bss)
+        return kIOReturnNotReady;
+
+    // Input: 802.3 Ethernet [DA:6][SA:6][EtherType:2][Payload...]
+    const uint8_t *da = frame->data;
+    const uint16_t ethType = static_cast<uint16_t>((uint16_t(frame->data[12]) << 8) | frame->data[13]);
+    const uint8_t *payload = frame->data + 14;
+    const uint32_t payloadLen = frame->length - 14;
+
+    // Encrypt all non-EAPOL traffic once PTK is installed on STA 4.
+    const bool encrypt = ((p2pKeysMask & 1U) != 0) && (ethType != 0x888e);
+
+    // 802.11 QoS Data (26 bytes) + LLC/SNAP (8 bytes) + payload built directly in mbuf (zero stack copy).
+    const uint32_t totalLen = 26U + 8U + payloadLen;
+    unsigned int chunks = 1;
+    mbuf_t m = nullptr;
+    if (mbuf_allocpacket(MBUF_DONTWAIT, totalLen, &chunks, &m) != 0 || !m ||
+        mbuf_next(m) || mbuf_maxlen(m) < totalLen) {
+        if (m)
+            mbuf_freem(m);
+        return kIOReturnNoMemory;
+    }
+    uint8_t *wifi = static_cast<uint8_t *>(mbuf_data(m));
+    memset(wifi, 0, 34);
+    wifi[0] = IEEE80211_FC0_VERSION_0 | IEEE80211_FC0_TYPE_DATA | IEEE80211_FC0_SUBTYPE_QOS;
+    wifi[1] = IEEE80211_FC1_DIR_TODS | (encrypt ? IEEE80211_FC1_PROTECTED : 0);
+    memcpy(wifi + 4, p2pGoBssid, 6);  // addr1 = BSSID (GO)
+    memcpy(wifi + 10, p2pMacAddr, 6); // addr2 = SA (our P2P Client MAC)
+    memcpy(wifi + 16, da, 6);         // addr3 = DA
+    const uint16_t seq = static_cast<uint16_t>((p2pDataSeqNo++ & 0x0fffU) << 4);
+    wifi[22] = static_cast<uint8_t>(seq & 0xffU);
+    wifi[23] = static_cast<uint8_t>((seq >> 8) & 0xffU);
+    wifi[24] = 0; // QoS TID 0 (Best Effort)
+    wifi[25] = 0;
+    // RFC 1042 LLC/SNAP header
+    wifi[26] = 0xaa;
+    wifi[27] = 0xaa;
+    wifi[28] = 0x03;
+    wifi[29] = 0x00;
+    wifi[30] = 0x00;
+    wifi[31] = 0x00;
+    wifi[32] = frame->data[12];
+    wifi[33] = frame->data[13];
+    if (payloadLen > 0)
+        memcpy(wifi + 34, payload, payloadLen);
+
+    mbuf_setlen(m, totalLen);
+    mbuf_pkthdr_setlen(m, totalLen);
+
+    struct ieee80211_node *node = ieee80211_ref_node(ic->ic_bss);
+    p2pTxSending = true;
+    const int err = iwx_tx(sc, m, node, EDCA_AC_BE, p2pDataQueue);
+    p2pTxSending = false;
+    if (err) {
+        ieee80211_release_node(ic, node);
+        p2pFwLastErr = 0x69000000U | uint32_t(err);
+        return (err == ENOBUFS) ? kIOReturnBusy : kIOReturnIOError;
+    }
+    p2pTxDataCount++;
+    return kIOReturnSuccess;
+}
+
+IOReturn ItlIwx::
+p2pRxMgmt(struct ItlP2PFrame *out)
+{
+    if (!out)
+        return kIOReturnBadArgument;
+    if (!p2pEnabled)
+        return kIOReturnUnsupported;
+    if (!getMainWorkLoop()->inGate()) {
+        return getMainCommandGate()->runAction(
+            [](OSObject *, void *arg0, void *arg1, void *, void *) -> IOReturn {
+                return static_cast<ItlIwx *>(arg0)->p2pRxMgmt(static_cast<struct ItlP2PFrame *>(arg1));
+            }, this, out);
+    }
+    if (p2pRxMgmtQueued == 0) {
+        memset(out, 0, sizeof(*out));
+        out->abi_version = ITL_P2P_ABI_VERSION;
+        return kIOReturnSuccess;
+    }
+    *out = p2pRxMgmtRing[p2pRxMgmtTail];
+    p2pRxMgmtTail = (p2pRxMgmtTail + 1) % kP2pRxMgmtCap;
+    p2pRxMgmtQueued--;
+    return kIOReturnSuccess;
+}
+
+IOReturn ItlIwx::
+p2pRxData(struct ItlP2PFrame *out)
+{
+    if (!out)
+        return kIOReturnBadArgument;
+    if (!p2pEnabled)
+        return kIOReturnUnsupported;
+    if (!getMainWorkLoop()->inGate()) {
+        return getMainCommandGate()->runAction(
+            [](OSObject *, void *arg0, void *arg1, void *, void *) -> IOReturn {
+                return static_cast<ItlIwx *>(arg0)->p2pRxData(static_cast<struct ItlP2PFrame *>(arg1));
+            }, this, out);
+    }
+    if (p2pRxDataQueued == 0) {
+        memset(out, 0, sizeof(*out));
+        out->abi_version = ITL_P2P_ABI_VERSION;
+        return kIOReturnSuccess;
+    }
+    *out = p2pRxDataRing[p2pRxDataTail];
+    p2pRxDataTail = (p2pRxDataTail + 1) % kP2pRxDataCap;
+    p2pRxDataQueued--;
+    return kIOReturnSuccess;
 }

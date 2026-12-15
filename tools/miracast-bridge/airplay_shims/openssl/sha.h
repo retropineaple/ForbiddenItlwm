@@ -1,0 +1,8 @@
+#ifndef SHIM_OPENSSL_SHA_H
+#define SHIM_OPENSSL_SHA_H
+
+#define SHA_DIGEST_LENGTH    20
+#define SHA256_DIGEST_LENGTH 32
+#define SHA512_DIGEST_LENGTH 64
+
+#endif

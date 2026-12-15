@@ -34,6 +34,7 @@
 #include "ItlDriverController.hpp"
 
 #include <net80211/ieee80211_var.h>
+#include <ItlP2PProtocol.h>
 
 class ItlHalService : public OSObject {
     OSDeclareAbstractStructors(ItlHalService)
@@ -66,6 +67,16 @@ public:
     virtual ItlDriverInfo *getDriverInfo() = 0;
     
     virtual ItlDriverController *getDriverController() = 0;
+
+    // Wi-Fi Direct (P2P / Miracast) HAL hooks (0% idle overhead; opt-out via -noitlp2p)
+    virtual IOReturn p2pGetStatus(struct ItlP2PStatus *) { return kIOReturnUnsupported; }
+    virtual IOReturn p2pSetMode(const struct ItlP2PModeRequest *, struct ItlP2PStatus *) { return kIOReturnUnsupported; }
+    virtual IOReturn p2pTxMgmt(const struct ItlP2PFrame *) { return kIOReturnUnsupported; }
+    virtual IOReturn p2pRxMgmt(struct ItlP2PFrame *) { return kIOReturnUnsupported; }
+    virtual IOReturn p2pConnectGO(const struct ItlP2PConnectGORequest *) { return kIOReturnUnsupported; }
+    virtual IOReturn p2pInstallKey(const struct ItlP2PKeyRequest *) { return kIOReturnUnsupported; }
+    virtual IOReturn p2pTxData(const struct ItlP2PFrame *) { return kIOReturnUnsupported; }
+    virtual IOReturn p2pRxData(struct ItlP2PFrame *) { return kIOReturnUnsupported; }
     
     virtual void free() override;
 

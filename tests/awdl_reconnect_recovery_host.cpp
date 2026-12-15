@@ -33,7 +33,7 @@ enum { IWX_FLAG_SHUTDOWN = 1, IWX_FLAG_SCANNING = 2, IWX_FW_CTXT_ACTION_ADD = 1,
     IWX_UCODE_TLV_CAPA_DYNAMIC_QUOTA = 0, IWX_UCODE_TLV_CAPA_CDB_SUPPORT = 1,
     IWX_BINDING_CONTEXT_CMD = 10, IWX_REMOVE_STA = 11, IWX_MONITOR_STA_ID = 12,
     IWX_MAC_CONF_GROUP = 1, IWX_FW_CMD_VER_UNKNOWN = 255, kIwxLowLatencyCmd = 3,
-    kAwdlCoexPhyId = 1, kAwdlCoexMacId = 2, kCoexBaTxOff = 0,
+    kAwdlCoexPhyId = 1, kAwdlCoexMacId = 2, kP2pMacId = 3, kCoexBaTxOff = 0,
     THREAD_UNINT = 0, THREAD_AWAKENED = 0, kSecondScale = 1, kIOReturnSuccess = 0,
     IWX_STA_GENERAL_PURPOSE = 1, IWX_STA_FLG_FAT_EN_20MHZ = 0, IWX_STA_FLG_MIMO_EN_SISO = 0,
     IWX_STA_FLG_FAT_EN_MSK = 1, IWX_STA_FLG_MIMO_EN_MSK = 2, IWX_ADD_STA_SUCCESS = 1,
@@ -113,6 +113,8 @@ static ItlAWDL::PeerHandoff awdlCoexPeerHandoff;
 static ItlAWDL::CacheStations awdlCacheStations;
 static ItlAWDL::BaFilterState awdlCoexBaFilter;
 static uint8_t awdlCoexAddr[6], awdlCoexAddrInFirmware[6];
+static bool p2pOwnsMac3 = false, p2pBindAdded = false, p2pSharedPhy0 = false;
+static int p2pGen = -1;
 static std::vector<std::string> events;
 static std::mutex mutex;
 static std::condition_variable cv;
