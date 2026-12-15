@@ -54,6 +54,8 @@ extern "C" {
 const char *convertApple80211IOCTLToString(signed int cmd);
 }
 
+class ItlP2PService;
+
 class AirportItlwm : public IO80211Controller {
     OSDeclareDefaultStructors(AirportItlwm)
 #define IOCTL(REQ_TYPE, REQ, DATA_TYPE) \
@@ -338,6 +340,7 @@ public:
     bool magicPacketEnabled;
     bool magicPacketSupported;
     IO80211VirtualInterface *fAWDLInterface;
+    ItlP2PService *fP2PService = nullptr;
     bool awdlInterfaceTest;
     bool awdlExtendFrames;
     uint16_t awdlProbeSequence = 0;
