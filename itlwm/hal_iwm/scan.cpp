@@ -833,6 +833,16 @@ iwm_mcc_update(struct iwm_softc *sc, struct iwm_mcc_chub_notif *notif)
         (*sc->sc_ic.ic_event_handler)(&sc->sc_ic, IEEE80211_EVT_COUNTRY_CODE_UPDATE, NULL);
     }
     sc->sc_fw_mcc_int = notif->mcc;
+#if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
+    if (awdlRocEnabled) {
+        ++awdlRocRevision;
+        iwm_awdl_roc_tx_stop();
+        awdlRocMask = 0;
+        awdlRocHome = 0;
+        if (awdlRocNext == UINT64_MAX)
+            awdlRocNext = 0;
+    }
+#endif
     
     if (ifp->if_flags & IFF_DEBUG) {
         DPRINTFN(3, ("%s: firmware has detected regulatory domain '%s' "

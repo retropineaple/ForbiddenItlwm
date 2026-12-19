@@ -57,7 +57,7 @@ inline bool templateSelfElectionId(const uint8_t *tlvs, size_t length, uint32_t 
 // 00 00 as an iPhone writes it); entries on `channel` keep `channelClass`, the others get their 20 MHz class.
 inline bool extendWithPeerTLVs(uint8_t *tlvs, size_t *length, size_t capacity, const uint8_t *address, uint8_t channel = 6,
                                uint8_t channelClass = 0, bool twoStreams = false, const uint8_t *slots = nullptr,
-                               const ElectionAdvert *election2 = nullptr) {
+                               const ElectionAdvert *election2 = nullptr, bool replaceNativeRates = false) {
     if (!tlvs || !length || !address) return false;
     if (slots && !encodableSchedule(slots)) return false;
     // A channel outside the fixed-schedule list can't be described, so nothing is added. An explicit
@@ -65,25 +65,29 @@ inline bool extendWithPeerTLVs(uint8_t *tlvs, size_t *length, size_t capacity, c
     if (!fixedScheduleChannel(channel)) return false;
     if (channelClass && channelClass != globalOperatingClass20(channel) && !(channelClass == 128 && channel > 14))
         return false;
-    const size_t old = *length;
+    size_t old = *length;
     if (old > capacity) return false;
     const uint8_t *election = nullptr;
     size_t electionLength = 0;
     // A template that already carries macOS's own data rate TLV (7), as it does once the driver reports its
     // HT and VHT capabilities, keeps it: ours isn't added on top.
     bool nativeRates = false;
+    size_t replacedBytes = 0;
     for (size_t offset = 0; offset < old;) {
         if (old - offset < 3) return false;
         const size_t count = read16(tlvs + offset + 1);
         if (count > old - offset - 3) return false;
         const uint8_t type = tlvs[offset];
         if (type == 5 || type == 18) return false;
-        if (type == 7) nativeRates = true;
+        if (type == 7) {
+            if (replaceNativeRates) replacedBytes += 3 + count;
+            else nativeRates = true;
+        }
         if (type == 24 && count >= 28) { election = tlvs + offset + 3; electionLength = count; }
         offset += 3 + count;
     }
     const size_t suffix = nativeRates ? 0 : peerTLVSuffixBytes;
-    if (!election || capacity - old < peerTLVPrefixBytes + suffix) return false;
+    if (!election || capacity - (old - replacedBytes) < peerTLVPrefixBytes + suffix) return false;
     const uint32_t metric = read32(election + 24);
     if (election2) {
         // macOS's election v2 TLV gets the elected master, our sync node, the master's counter,
@@ -98,6 +102,19 @@ inline bool extendWithPeerTLVs(uint8_t *tlvs, size_t *length, size_t capacity, c
         write32(v + 12, selfMaster ? read32(election + 36) : election2->masterCounter);
         write32(v + 16, election2->height);
         write32(v + 20, election2->masterMetric);
+    }
+    // A legacy listener advertises only the one-stream rate set it can serve.
+    if (replacedBytes) {
+        size_t used = 0;
+        for (size_t offset = 0; offset < old;) {
+            const size_t bytes = 3 + read16(tlvs + offset + 1);
+            if (tlvs[offset] != 7) {
+                for (size_t i = 0; i < bytes; ++i) tlvs[used + i] = tlvs[offset + i];
+                used += bytes;
+            }
+            offset += bytes;
+        }
+        old = used;
     }
     for (size_t i = old; i > 0; --i) tlvs[i - 1 + peerTLVPrefixBytes] = tlvs[i - 1];
     uint8_t *p = tlvs;
@@ -159,7 +176,8 @@ inline bool masterIndicationWellFormed(const uint8_t *source, size_t length) {
 inline bool buildMasterIndicationTLVs(const uint8_t *source, size_t length, const uint8_t *address,
                                       uint8_t *output, size_t capacity, size_t *written, uint8_t channel = 6,
                                       uint8_t channelClass = 0, bool twoStreams = false,
-                                      const uint8_t *slots = nullptr, const ElectionAdvert *election2 = nullptr) {
+                                      const uint8_t *slots = nullptr, const ElectionAdvert *election2 = nullptr,
+                                      bool replaceNativeRates = false) {
     if (!source || !address || !output || !written || !length) return false;
     size_t used = 0;
     for (size_t offset = 0; offset < length;) {
@@ -174,7 +192,8 @@ inline bool buildMasterIndicationTLVs(const uint8_t *source, size_t length, cons
         }
         offset += 3 + count;
     }
-    if (!extendWithPeerTLVs(output, &used, capacity, address, channel, channelClass, twoStreams, slots, election2)) return false;
+    if (!extendWithPeerTLVs(output, &used, capacity, address, channel, channelClass, twoStreams, slots, election2,
+                           replaceNativeRates)) return false;
     *written = used;
     return true;
 }

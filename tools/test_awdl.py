@@ -7,7 +7,7 @@ import tempfile
 
 root = Path(__file__).resolve().parents[1]
 with tempfile.TemporaryDirectory(prefix="forbiddenitlwm-tests-") as directory:
-    for name in ("awdl_requested_configuration", "awdl_protocol", "awdl_frame_builder", "awdl_sync_prefix", "awdl_local_schedule", "awdl_probe_policy", "awdl_data_payload", "awdl_data_frame", "awdl_observation", "awdl_regulatory", "awdl_tx_burst", "awdl_peer_schedule", "awdl_peer_slots", "awdl_amsdu", "bss_amsdu", "awdl_channel_mix", "awdl_airtime", "awdl_rx_dup", "awdl_sched_restart", "awdl_slot_diag", "awdl_frame_dump", "awdl_ba_tx_rules", "awdl_listener_width", "awdl_rtg_share", "awdl_timeline", "awdl_chain_rssi", "awdl_peer_rssi_log", "awdl_stall_timeline", "awdl_session_follow", "awdl_exec_plan", "awdl_peer_cache", "awdl_cache_stations", "awdl_election", "awdl_build_guard", "btleadv_hci", "btleadv_verify", "btleadv_advlog", "btleadv_kcsymbol", "btleadv_irk", "btleadv_swirk", "eapol_key_length", "ptk_derive", "wcl_transition", "wcl_sae", "wcl_scan_ssid", "wcl_hidden_ssid", "wcl_scan_diag", "counted_copy", "scan_cursor", "infra_report", "native_scan"):
+    for name in ("awdl_requested_configuration", "awdl_protocol", "awdl_frame_builder", "awdl_sync_prefix", "awdl_local_schedule", "awdl_probe_policy", "awdl_data_payload", "awdl_data_frame", "awdl_iwm_beacon", "awdl_iwm_roc", "awdl_iwm_transmit", "awdl_iwm_receive", "awdl_observation", "awdl_regulatory", "awdl_tx_burst", "awdl_peer_schedule", "awdl_peer_slots", "awdl_amsdu", "bss_amsdu", "awdl_channel_mix", "awdl_airtime", "awdl_rx_dup", "awdl_sched_restart", "awdl_slot_diag", "awdl_frame_dump", "awdl_ba_tx_rules", "awdl_listener_width", "awdl_rtg_share", "awdl_timeline", "awdl_chain_rssi", "awdl_peer_rssi_log", "awdl_stall_timeline", "awdl_session_follow", "awdl_exec_plan", "awdl_peer_cache", "awdl_cache_stations", "awdl_election", "awdl_build_guard", "btleadv_hci", "btleadv_verify", "btleadv_advlog", "btleadv_kcsymbol", "btleadv_irk", "btleadv_swirk", "eapol_key_length", "ptk_derive", "wcl_transition", "wcl_sae", "wcl_scan_ssid", "wcl_hidden_ssid", "wcl_scan_diag", "counted_copy", "scan_cursor", "infra_report", "native_scan",):
         output = Path(directory) / name
         subprocess.run([
             "xcrun", "clang++", "-std=c++14",
@@ -33,6 +33,8 @@ subprocess.run(["python3", str(root / "tools/gen_check_my_mac.py"), "--check"], 
 subprocess.run(["/usr/bin/perl", "-c", str(root / "tools/check-my-mac.pl")], check=True, capture_output=True)
 print("check-my-mac.pl: parses")
 subprocess.run(["python3", str(root / "tests/monitor_tx_ownership.py")], check=True)
+subprocess.run(["python3", str(root / "tests/awdl_iwm_tx_lifecycle.py")], check=True)
+subprocess.run(["python3", str(root / "tests/awdl_iwm_lifecycle.py")], check=True)
 subprocess.run(["python3", str(root / "tests/monitor_channel.py")], check=True)
 subprocess.run(["python3", str(root / "tests/monitor_probe.py")], check=True)
 # AWDL recovery across Wi-Fi reassociation: extracted production methods under ASan/UBSan (PR #12).

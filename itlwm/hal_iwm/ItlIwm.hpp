@@ -32,6 +32,13 @@
 #include <HAL/ItlHalService.hpp>
 #include <HAL/ItlDriverInfo.hpp>
 #include <HAL/ItlDriverController.hpp>
+#include "ItlAWDLTargets.hpp"
+#if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
+#include "IwmAWDLRoc.hpp"
+#include <AWDLPeerSchedule.hpp>
+#include <AWDLBlockAck.hpp>
+#endif
+namespace ItlIwmAWDL { struct RocMccProfile; }
 
 class ItlIwm : public ItlHalService, ItlDriverInfo, ItlDriverController {
     OSDeclareDefaultStructors(ItlIwm)
@@ -274,6 +281,10 @@ public:
     int    iwm_get_noise(const struct iwm_statistics_rx_non_phy *);
     int    iwm_rx_hwdecrypt(struct iwm_softc *, mbuf_t, uint32_t,
                struct ieee80211_rxinfo *);
+#if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
+    bool   iwm_awdl_receive(struct iwm_softc *, mbuf_t, unsigned, int32_t, uint8_t);
+    void   iwm_awdl_publish_rx(struct iwm_softc *);
+#endif
     int    iwm_ccmp_decap(struct iwm_softc *, mbuf_t,
                           struct ieee80211_node *, struct ieee80211_rxinfo *);
     void    iwm_rx_frame(struct iwm_softc *, mbuf_t, int, uint32_t, int, int,
@@ -292,6 +303,8 @@ public:
     void    iwm_rx_bmiss(struct iwm_softc *, struct iwm_rx_packet *,
                          struct iwm_rx_data *);
     int    iwm_binding_cmd(struct iwm_softc *, struct iwm_node *, uint32_t);
+    int    iwm_send_binding(struct iwm_softc *, uint32_t phy, bool is2GHz, uint32_t action,
+                            uint32_t mac, uint32_t second, uint32_t *status);
     int    iwm_phy_ctxt_cmd_uhb(struct iwm_softc *, struct iwm_phy_ctxt *, uint8_t,
                                 uint8_t, uint32_t, uint32_t);
     void    iwm_phy_ctxt_cmd_hdr(struct iwm_softc *, struct iwm_phy_ctxt *,
@@ -316,7 +329,21 @@ public:
     void iwm_txd_done(struct iwm_softc *, struct iwm_tx_data *);
     void iwm_ampdu_txq_advance(struct iwm_softc *, struct iwm_tx_ring *, int);
     void iwm_clear_oactive(struct iwm_softc *, struct iwm_tx_ring *);
-    int    iwm_tx(struct iwm_softc *, mbuf_t, struct ieee80211_node *, int);
+    int    iwm_tx(struct iwm_softc *, mbuf_t, struct ieee80211_node *, int,
+                  int awdlRateIndex = -1, uint8_t awdlAntenna = 0, uint32_t rocLifetime = 0,
+                  bool awdlAmpdu = false, bool awdlHt = false);
+#if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
+    int    iwm_awdl_tx_setup(struct iwm_softc *, uint32_t macIdAndColor);
+    int    iwm_awdl_tx_teardown(struct iwm_softc *);
+    void   iwm_awdl_tx_reset();
+    int    iwm_awdl_tx_tick(struct iwm_softc *, uint8_t channel, const uint8_t *address);
+    void   iwm_awdl_tx_publish();
+    void   iwm_awdl_tx_complete(struct iwm_softc *, struct iwm_tx_resp *, uint8_t index);
+    void   iwm_awdl_ba_notif(struct iwm_softc *, struct iwm_ba_notif *);
+    int    iwm_awdl_tx_submit(struct iwm_softc *, mbuf_t, const uint8_t *address);
+    void   iwm_awdl_roc_tx_tick(uint64_t now);
+    void   iwm_awdl_roc_tx_complete(struct iwm_tx_resp *, uint8_t index);
+#endif
     int    iwm_flush_tx_path(struct iwm_softc *, int);
     void    iwm_led_enable(struct iwm_softc *);
     void    iwm_led_disable(struct iwm_softc *);
@@ -390,7 +417,7 @@ public:
     void    iwm_fill_sf_command(struct iwm_softc *, struct iwm_sf_cfg_cmd *,
                                 struct ieee80211_node *);
     int    iwm_sf_config(struct iwm_softc *, int);
-    int    iwm_send_update_mcc_cmd(struct iwm_softc *, const char *);
+    int    iwm_send_update_mcc_cmd(struct iwm_softc *, const char *, ItlIwmAWDL::RocMccProfile *profile = nullptr);
     int    iwm_send_soc_conf(struct iwm_softc *);
     int    iwm_send_temp_report_ths_cmd(struct iwm_softc *);
     void    iwm_tt_tx_backoff(struct iwm_softc *, uint32_t);
@@ -437,14 +464,194 @@ public:
     static void    iwm_init_task(void *);
     int    iwm_activate(struct iwm_softc *, int);
     int    iwm_resume(struct iwm_softc *);
-    
-    
-    
+
+#if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
+private:
+    struct {
+        bool ready = false;
+        bool halted = false;
+        int generation = -1;
+        uint64_t lastProgress = 0;
+        uint64_t lastSync = 0;
+        uint64_t lastData = 0;
+        uint32_t queueResult = 0;
+        uint32_t staResult = 0;
+        uint32_t built = 0;
+        uint32_t buildResult = 0;
+        uint32_t submitted = 0;
+        uint32_t submitErrors = 0;
+        uint32_t ok = 0;
+        uint32_t failed = 0;
+        uint32_t noStatus = 0;
+        uint32_t lastStatus = 0;
+        uint32_t stuck = 0;
+        uint32_t refusedChannel = 0;
+        uint32_t data = 0;
+        uint32_t dataOK = 0;
+        uint32_t dataFailed = 0;
+        uint32_t rate = 0;
+        uint32_t antenna = 0;
+        uint32_t aggRuns = 0;   // D10: tx completions that covered more than one frame
+        uint32_t aggFrames = 0; // total frames those completions covered
+        uint32_t aggMax = 0;    // largest single completion run
+        uint32_t aggBaRuns = 0; // D11: BA notifications that reclaimed an aggregate queue
+        uint32_t aggBaTxed = 0; // frames the firmware reported as sent in those BA notifications
+        uint32_t aggBaAcked = 0;// of those, acknowledged
+        uint32_t aggBaMax = 0;  // largest txed in one BA notification
+        uint32_t queueConflict = 0; // setup refused because the AP link owns the queue
+    } awdlTx;
+#endif
+
 public:
     IOInterruptEventSource* fInterrupt;
     IOPCIDevice *pciNub;
     struct pci_attach_args pci;
     struct iwm_softc com;
+
+#if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
+    // AW start/end event builders (free functions in ItlIwm.cpp) run on the watchdog
+    // work loop and need the peer schedule and the synced peer's address.
+    ItlAWDL::PeerSchedule &iwmAwSyncSched() { return awdlAwSyncSched; }
+    const uint8_t *iwmAwSyncAddr() const { return awdlAwSyncAddr; }
+#endif
+
+#if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
+private:
+    static void iwm_awdl_timeout(void *);
+    static void iwm_awdl_task(void *);
+    void iwm_awdl_arm(unsigned milliseconds);
+    void iwm_awdl_tick();
+    bool iwm_awdl_active(struct iwm_softc *);
+    unsigned iwm_awdl_associated_channel();
+    unsigned iwm_awdl_station_channel();
+    bool iwm_awdl_channel_permitted(unsigned);
+    bool iwm_awdl_channel_listen_permitted(unsigned);
+    void iwm_awdl_roc_tick(unsigned home, const uint8_t *address, uint64_t now);
+    void iwm_awdl_roc_notify(const struct iwm_time_event_notif &);
+    bool iwm_awdl_roc_gp2(uint32_t &gp2);
+    bool iwm_awdl_roc_may_tx(uint32_t lifetime);
+    int iwm_awdl_roc_scan_barrier();
+    int iwm_awdl_roc_drain();
+    void iwm_awdl_roc_tx_stop();
+    unsigned iwm_awdl_rx_channel();
+    int iwm_awdl_leave();
+    int iwm_awdl_remove();
+    int iwm_awdl_mac(uint32_t action);
+    int iwm_awdl_go_beacon(uint32_t macCtx);
+    int iwm_awdl_binding(bool add);
+    void iwm_awdl_reset();
+    void iwm_awdl_fault(int error, bool firmwareInterrupt = false, const char *reason = nullptr);
+    void iwm_awdl_publish();
+    void iwm_aw_sync_note(const uint8_t *frame, size_t length, unsigned channel, uint64_t nowUS);
+    bool iwm_aw_sync_wait(uint64_t nowUS, uint64_t *waitUS, bool dozing = true);
+    int  iwm_awdl_ba_request(struct iwm_softc *sc);
+    int  iwm_awdl_ba_apply(struct iwm_softc *sc);
+    void iwm_aw_sync_publish();
+    CTimeout *awdlTimer;
+    struct task awdlTask;
+    bool awdlEnabled, awdlTxEnabled, awdlDataRxPromiscEnabled, awdlBlocked, awdlBusy, awdlMacAdded, awdlBound;
+    bool awdlForceMode, awdlDeviceMatch, awdlFirmwareMatch;
+    bool awdlRxSampleEnabled;
+    bool awdlRocEnabled, awdlRocBlocked, awdlRocPlanEnabled, awdlRocPlanReady;
+    bool awdlRocTxEnabled, awdlRocRate24, awdlRocMapKnown;
+    int apMacType = 0;   // AP 模式可行性探针：0=关，3=PIBSS，4=IBSS，8=GO
+    ItlIwmAWDL::RocWindow awdlRoc;
+    ItlIwmAWDL::RocMccProfile awdlRocMcc;
+    ItlAWDL::IwmRxPeers awdlRocRxPeers;
+    // Same-channel peer availability-window alignment (-itlawdliwmawsync). The
+    // listener transmits blind today; this follows the peer's own sync so frames
+    // land inside its availability window instead of whenever the radio is idle.
+    bool awdlAwSyncEnabled = false;
+    // M2 trial: send AWDL unicast data at 54 Mbps legacy instead of 24 (the
+    // highest legacy rate; no firmware station change involved).
+    bool awdlRate54 = false;
+    bool awdlHtEnabled = false;
+    // M2c probe (-itlawdliwmba): ask the peer for a Block Ack session on TID 0
+    // before any data path change, so we learn whether it accepts at all.
+    bool awdlBaEnabled = false, awdlBaTried = false, awdlBaAccepted = false;
+    uint8_t awdlBaToken = 0;
+    uint32_t awdlBaAnswers = 0, awdlBaStatus = 0xffff, awdlBaErrors = 0, awdlBaBlock = 0;
+    uint32_t awdlBaCalls = 0, awdlBaAttempts = 0, awdlBaSeen = 0;
+    uint8_t awdlBaSample[40] = {};
+    uint8_t awdlBaSampleLen = 0;
+    uint64_t awdlBaNextTryUS = 0;
+    uint32_t awdlMacIdColor = 0, awdlBaStaResult = 0;
+    bool awdlBaStaApplied = false;
+    int awdlBaLastErr = 0;
+    ItlAWDL::PeerSchedule awdlAwSyncSched = {};
+    uint8_t awdlAwSyncAddr[6] = {};
+    uint64_t awdlAwSyncHeardUS = 0;
+    uint32_t awdlAwSyncSent = 0, awdlAwSyncDefer = 0, awdlAwSyncUnknown = 0;
+    uint32_t awdlAwSyncLate = 0, awdlAwSyncReset = 0;
+    uint8_t awdlRocTxChannel;
+    uint8_t awdlRocChannel, awdlRocMask, awdlRocHostMask, awdlRocHostListenMask;
+    uint8_t awdlRocListenMask, awdlRocPlanRequestedMask;
+    uint8_t awdlRocPlanFirst, awdlRocPlanSecond, awdlRocTxFirst, awdlRocTxSecond;
+    uint8_t awdlRocTxPlan[16];
+    uint16_t awdlRocTxPlanSlots;
+    uint32_t awdlRocPlanVersion;
+    unsigned awdlRocHome, awdlRocVisits, awdlRocStarts, awdlRocEnds, awdlRocRevision;
+    unsigned awdlRocObserved, awdlRocForwarded, awdlRocMpdu, awdlRocMpduBad;
+    unsigned awdlRocWindowMpdu, awdlRocWindowOtherChannelMpdu, awdlRocWindowBadStatus;
+    uint32_t awdlRocWindowLastChannel, awdlRocWindowLastStatus;
+    unsigned awdlRocBeacons, awdlRocActionCandidates, awdlRocUnconfirmedMpdu;
+    uint64_t awdlRocBeaconFingerprint;
+    uint32_t awdlRocTargetBeacons, awdlRocTargetOutsideWindow, awdlRocTargetScanBeacons;
+    uint32_t awdlRocDwellMin, awdlRocDwellMax;
+    uint64_t awdlRocNext, awdlRocDeadline, awdlRocReadyAt;
+    int awdlRocResult;
+    const char *awdlRocStage;
+    struct {
+        uint64_t epoch = 0, slot = 0, sampleUS = 0, scanGuard = 0, stopAt = 0;
+        uint32_t requestGp2 = 0;
+        unsigned scans = 0, slotIndex = 0, planSlot = 15, inWindow = 0, rateMbps = 0;
+        int generation = -1;
+        bool owned = false, syncSubmitted = false, data = false, expectsAck = false, draining = false;
+        bool planSlotTxAllowed = false, planInitialized = false;
+        uint32_t submitted = 0, dataSubmitted = 0, failed = 0, acked = 0, dataAcked = 0;
+        uint32_t done = 0, flushes = 0, lost = 0, missed = 0, missedLate = 0;
+        uint32_t missedNoSync = 0, missedNoStart = 0, missedNoSyncGateMask = 0, lastStatus = 0;
+        uint32_t missedLastEarlyUS = 0, missedLastLateUS = 0, missedMaxLateUS = 0;
+        uint32_t gateMask = 0, lastGateMask = 0;
+        uint32_t lastWindowStarts = 0, lastWindowEnds = 0, lastWindowDwellUS = 0;
+        unsigned lastPlanSlot = 15;
+        unsigned ownedPlanSlot = 15, lastSubmittedPlanSlot = 15;
+        bool lastPlanSlotTxAllowed = false;
+        bool lastSubmittedExpectsAck = false;
+        uint8_t ownedChannel = 0, ownedKind = 0;
+        uint8_t lastSubmittedChannel = 0, lastSubmittedKind = 0;
+        uint16_t submittedPlanSlots = 0, dataSubmittedPlanSlots = 0;
+        uint16_t ackedPlanSlots = 0, failedPlanSlots = 0;
+        uint16_t missedLatePlanSlots = 0, missedNoSyncPlanSlots = 0;
+        uint16_t lastRawStatus = 0;
+        uint8_t lastTryCount = 0;
+    } awdlRocTx;
+    unsigned awdlEpoch, awdlAdds, awdlRemoves, awdlFaults, awdlRecovers = 0;
+    // Stall recovery rebuilds the context when completions go quiet. l3qua reports
+    // that it breaks AirDrop on the AC 9461 and that disabling it restores transfers,
+    // so it is off by default and enabled only by -itlawdliwmstallrec.
+    bool awdlStallRecoverEnabled = false;
+    // TXOP bursting: with edca_txop = 0 every MPDU pays a fresh backoff/SIFS
+    // round, which is why one 1500 B frame costs ~813 us at 54 Mbps. A non-zero
+    // TXOP lets the firmware keep the medium across several frames.
+    unsigned awdlDataSeq = 0;
+    bool awdlTxVo = false;
+    unsigned awdlTxopUS = 0;
+    // 隔离实验：在已验证成功的 AWDL LISTENER 上下文上，仅把 mac_type 换成 GO。
+    bool apGoProbe2 = false, apGo2Done = false;
+    int apGo2Err = 0, apGo2Reset = 0;
+    // 决定实验 v9：GO 保持不撤 + 下发 beacon 模板，看 iPad 能否搜到 SSID。
+    bool apGoProbe3 = false, apGo3Done = false;
+    int apGo3Err = 0, apGo3Reset = 0, apGo3BeaconErr = 0;
+    int apGo3BcnVer = -1, apGo3TxVer = -1;
+    uint64_t awdlLastCompleteUS = 0;
+    unsigned awdlCandidateChannel;
+    uint8_t awdlCandidateAddr[IEEE80211_ADDR_LEN];
+    uint32_t awdlPhy, awdlStationMac, awdlBindingStatus;
+    uint64_t awdlReadyAt, awdlPublishAt;
+    int awdlMacResult, awdlBindResult, awdlTxResult, awdlLastError;
+    const char *awdlStage, *awdlFaultReason;
+#endif
 };
 
 #endif /* ItlIwm_hpp */

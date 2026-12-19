@@ -17,6 +17,15 @@ namespace ItlAWDL {
 
 constexpr unsigned kPeerSeqEntries = 16;
 constexpr uint64_t kPeerScheduleStaleUS = 2000000;  // No sync heard for this long: don't pause.
+// D7 (iwm only): the iPad's sync cadence is several seconds, so 2 s forced a full re-anchor on
+// nearly every frame (fresh() already false at arrival) - the AW phase jumped constantly and
+// the AW start events arrived 12-165 ms off the kernel's expected 65 ms EAW grid. With a longer
+// window frames land while still fresh and take the smooth phase-adjust path in note() instead.
+// iwm raises this to 8 s at attach (ItlIwm.cpp); iwx and the host tests keep the 2 s default.
+inline uint64_t &peerScheduleStaleUS() {
+    static uint64_t stale = kPeerScheduleStaleUS;
+    return stale;
+}
 constexpr uint64_t kPeerPauseEarlyUS = 3000;        // Pause this long before the peer leaves.
 constexpr uint64_t kPeerResumeLateUS = 1000;        // Resume this long after it returns.
 constexpr uint64_t kPeerPauseMaxUS = 150000;        // Longest pause when the away run isn't known.
@@ -160,7 +169,7 @@ struct PeerSchedule {
         heardUS = nowUS;
         valid = true;
     }
-    bool fresh(uint64_t nowUS) const { return valid && nowUS >= heardUS && nowUS - heardUS < kPeerScheduleStaleUS; }
+    bool fresh(uint64_t nowUS) const { return valid && nowUS >= heardUS && nowUS - heardUS < peerScheduleStaleUS(); }
     // The extended AW number at `t`, and how far into it `t` is.
     uint32_t eawAt(uint64_t t, uint64_t *intoUS) const {
         int64_t d = int64_t(t) - int64_t(anchorEndUS);

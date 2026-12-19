@@ -251,6 +251,25 @@ static ItlInfra::Roam itlRoam;
 // APPLE80211_M_AWDL_AVAILABILITY_WINDOW_START on the AWDL interface at each extended AW of the follower's clock.
 extern bool itlAWDLAwStart(uint8_t *out36, uint64_t *nextInUS);
 extern bool itlAWDLAwEnd(uint8_t *out, size_t length);
+// The iwm backend has no scheduler, so it builds the same payloads from its PeerSchedule
+// clock and macOS's own channel plan (ItlIwm.cpp). It registers those builders at attach;
+// the iwx functions above stay the default.
+extern bool itlAWDLAwStartIwm(uint8_t *out36, uint64_t *nextInUS);
+extern bool itlAWDLAwEndIwm(uint8_t *out, size_t length);
+static bool (*itlAwStartBuilder)(uint8_t *, uint64_t *) = itlAWDLAwStart;
+static bool (*itlAwEndBuilder)(uint8_t *, size_t) = itlAWDLAwEnd;
+void itlAWDLBuildersUseIwm(bool use)
+{
+    itlAwStartBuilder = use ? itlAWDLAwStartIwm : itlAWDLAwStart;
+    itlAwEndBuilder = use ? itlAWDLAwEndIwm : itlAWDLAwEnd;
+}
+// True once the iwm backend registered its AW builders (ItlIwm.cpp attach). The changes made in
+// this shared file for iwm (posting AW events through the controller, the copyFrameConfiguration
+// diagnostic properties) are gated on it, so iwx and every default path stay exactly as before.
+static bool itlAWDLIwmActive()
+{
+    return itlAwStartBuilder == itlAWDLAwStartIwm;
+}
 static int itlAwStartState;   // 0 not read yet, 1 off, 2 on
 static IOTimerEventSource *itlAwStartTimer;
 static uint32_t itlAwStartPosted, itlAwStartIdle, itlAwStartWatch;
@@ -311,6 +330,9 @@ extern bool itlAWDLFlag(const char *name);
 extern bool itlAWDLDefaults();
 #include <AWDLManagementFrame.hpp>
 #include <AWDLLocalSchedule.hpp>
+#include <AWDLIwmTx.hpp>
+#include <IwmAWDLRoc.hpp>
+#include <AWDLChannels.hpp>
 #include <AWDLPeerProbe.hpp>
 #include <AWDLElection.hpp>
 // ItlIwx.cpp: the election result and clock our frames advertise; false when off.
@@ -1000,7 +1022,7 @@ static bool itlAWDLTwoStreams()
 }
 
 bool ItlAWDLInterface::copyMasterIndication(uint8_t *output, size_t capacity, size_t *written,
-                                            const uint8_t *execSlots)
+                                            const uint8_t *execSlots, uint8_t iwmChannel)
 {
     if (!masterIndicationLength || !output || !written || !capacity || !configurationLock)
         return false;
@@ -1012,14 +1034,14 @@ bool ItlAWDLInterface::copyMasterIndication(uint8_t *output, size_t capacity, si
     const size_t miLength = masterIndicationLength;
     memcpy(mi, masterIndication, miLength);
     IOLockUnlock(configurationLock);
-    const bool ok = buildMITLVs(mi, miLength, output, capacity, written, execSlots);
+    const bool ok = buildMITLVs(mi, miLength, output, capacity, written, execSlots, iwmChannel);
     IOFree(mi, sizeof(masterIndication));
     return ok;
 }
 
 // The MI TLVs for our frames from a template macOS built (its MI, or a unicast MI, -itlawdlumi).
 bool ItlAWDLInterface::buildMITLVs(const uint8_t *mi, size_t miLength, uint8_t *output, size_t capacity,
-                                   size_t *written, const uint8_t *execSlots)
+                                   size_t *written, const uint8_t *execSlots, uint8_t iwmChannel)
 {
     if (!mi || !miLength || !output || !written || !capacity)
         return false;
@@ -1032,16 +1054,18 @@ bool ItlAWDLInterface::buildMITLVs(const uint8_t *mi, size_t miLength, uint8_t *
     const bool exec = execSlots != nullptr;
     ItlAWDL::ElectionAdvert electAdvert{};
     ItlAWDL::Clock electClock = ItlAWDL::ownClock();
-    const bool elect = itlAWDLClockState(&electAdvert, &electClock);
+    const bool elect = !iwmChannel && itlAWDLClockState(&electAdvert, &electClock);
+    const uint8_t channel = iwmChannel ? iwmChannel : uint8_t(itlAWDLFixedChannel());
+    const bool twoStreams = !iwmChannel && itlAWDLTwoStreams();
     bool built = miLength && ItlAWDL::buildMasterIndicationTLVs(mi, miLength, localFrameAddress,
-                                                          scratch, capacity, &length, uint8_t(itlAWDLFixedChannel()),
-                                                          uint8_t(itlAWDLChannelClass()), itlAWDLTwoStreams(),
-                                                          execSlots, elect ? &electAdvert : nullptr);
+                                                          scratch, capacity, &length, channel,
+                                                          iwmChannel ? 0 : uint8_t(itlAWDLChannelClass()), twoStreams,
+                                                          execSlots, elect ? &electAdvert : nullptr, iwmChannel != 0);
     if (!built && (exec || elect)) {
         length = 0;
         built = miLength && ItlAWDL::buildMasterIndicationTLVs(mi, miLength, localFrameAddress,
-                                                          scratch, capacity, &length, uint8_t(itlAWDLFixedChannel()),
-                                                          uint8_t(itlAWDLChannelClass()), itlAWDLTwoStreams());
+                                                          scratch, capacity, &length, channel,
+                                                          uint8_t(itlAWDLChannelClass()), twoStreams);
     }
     if (built && length <= capacity) {
         memcpy(output, scratch, length);
@@ -1084,6 +1108,62 @@ IOReturn ItlAWDLInterface::setAWDL_SYNC_STATE(apple80211_awdl_sync_state *data)
         setProperty("ItlwmAWDLSyncStateRequested", data->state, 32);
     return result;
 }
+
+// Diagnostic acknowledgements. Off by default; -itlawdliwmcoexprobe turns all three on together
+// because none of them changes what reaches the radio, so there is nothing to tune separately.
+// setPSF_DWELL, setP2P_COEX_PROTECTION and setAWDL_CONFIG used to be refused outright
+// (kIOReturnUnsupported), and IO80211 never reports an "AW start event" on this driver, so the
+// refusals were one candidate explanation. Their record layouts are not known, so nothing is read
+// from the caller's buffer and nothing is applied to the radio: each request is only counted and
+// published (ItlwmAWDLPsfDwellCalls / ItlwmAWDLP2PCoexCalls / ItlwmAWDLAwdlConfigCalls), and the
+// effect is judged from the log ("Got AW start event") and from whether awdl0 carries the transfer.
+// Measured on the 9560 with the switch on: setP2P_COEX_PROTECTION arrives exactly once per boot,
+// setPSF_DWELL never arrives at all, and the AW start event still does not appear — so neither
+// refusal is what withholds the grant.
+static bool itlAWDLDiagAccept()
+{
+    static int cached = -1;
+    if (cached < 0) {
+        int dummy = 0;
+        cached = PE_parse_boot_argn("-itlawdliwmcoexprobe", &dummy, sizeof(dummy)) ? 1 : 0;
+    }
+    return cached == 1;
+}
+
+IOReturn ItlAWDLInterface::setPSF_DWELL(apple80211_awdl_psf_dwell_params *data)
+{
+    if (!data)
+        return kIOReturnBadArgument;
+    if (!itlAWDLDiagAccept())
+        return unsupported("setPSF_DWELL");
+    ++psfDwellCalls;
+    setProperty("ItlwmAWDLPsfDwellCalls", psfDwellCalls, 32);
+    return kIOReturnSuccess;
+}
+
+IOReturn ItlAWDLInterface::setP2P_COEX_PROTECTION(apple80211_p2p_coex_protection *data)
+{
+    if (!data)
+        return kIOReturnBadArgument;
+    if (!itlAWDLDiagAccept())
+        return unsupported("setP2P_COEX_PROTECTION");
+    ++p2pCoexCalls;
+    setProperty("ItlwmAWDLP2PCoexCalls", p2pCoexCalls, 32);
+    return kIOReturnSuccess;
+}
+
+#if __IO80211_TARGET != __MAC_14_4   // Sonoma's AWDL protocol has no setAWDL_CONFIG
+IOReturn ItlAWDLInterface::setAWDL_CONFIG(apple80211_awdl_config_request *data)
+{
+    if (!data)
+        return kIOReturnBadArgument;
+    if (!itlAWDLDiagAccept())
+        return unsupported("setAWDL_CONFIG");
+    ++awdlConfigCalls;
+    setProperty("ItlwmAWDLAwdlConfigCalls", awdlConfigCalls, 32);
+    return kIOReturnSuccess;
+}
+#endif
 
 // macOS works out this Mac's AWDL schedule with Apple's own rules and hands it down here. The listener picks
 // its channel from what it hears instead (#17, #35, #68), so these are published to compare the two:
@@ -1185,13 +1265,32 @@ IOReturn ItlAWDLInterface::setAWDL_SYNC_FRAME_TEMPLATE(apple80211_awdl_sync_fram
 IOReturn ItlAWDLInterface::copyFrameConfiguration(FrameConfiguration *output)
 {
     if (!output) return kIOReturnBadArgument;
-    if (!configurationLock || !nativeStarted) return kIOReturnNotReady;
+    // iwm diagnostics only: counted on every frame configuration snapshot macOS asks for while
+    // bringing AWDL up; iwx keeps the upstream path with no per-frame properties.
+    const bool iwmDiag = itlAWDLIwmActive();
+    if (!configurationLock || !nativeStarted) {
+        if (iwmDiag) {
+            setProperty("ItlwmAWDLConfigSnapshotNativeStarted", nativeStarted);
+            setProperty("ItlwmAWDLConfigSnapshotHasLock", configurationLock != nullptr);
+            setProperty("ItlwmAWDLConfigSnapshotTemplateLength", uint32_t(0), 32);
+            setProperty("ItlwmAWDLConfigSnapshotParamsResult", uint32_t(kIOReturnNotReady), 32);
+            setProperty("ItlwmAWDLConfigSnapshotCopyResult", uint32_t(kIOReturnNotReady), 32);
+        }
+        return kIOReturnNotReady;
+    }
     IOLockLock(configurationLock);
     apple80211_awdl_sync_params parameters = {};
     const IOReturn status = requested_AWDL_SYNC_PARAMS.get(&parameters);
     const size_t length = frameTemplate.size();
     if ((status != kIOReturnSuccess && status != kIOReturnNotReady) || !length) {
         IOLockUnlock(configurationLock);
+        if (iwmDiag) {
+            setProperty("ItlwmAWDLConfigSnapshotNativeStarted", true);
+            setProperty("ItlwmAWDLConfigSnapshotHasLock", true);
+            setProperty("ItlwmAWDLConfigSnapshotTemplateLength", uint32_t(length), 32);
+            setProperty("ItlwmAWDLConfigSnapshotParamsResult", uint32_t(status), 32);
+            setProperty("ItlwmAWDLConfigSnapshotCopyResult", uint32_t(kIOReturnNotReady), 32);
+        }
         return kIOReturnNotReady;
     }
     // Both template replacement and requested settings use this same lock.
@@ -1204,7 +1303,24 @@ IOReturn ItlAWDLInterface::copyFrameConfiguration(FrameConfiguration *output)
         output->templateLength = length;
     }
     IOLockUnlock(configurationLock);
+    if (iwmDiag) {
+        setProperty("ItlwmAWDLConfigSnapshotNativeStarted", true);
+        setProperty("ItlwmAWDLConfigSnapshotHasLock", true);
+        setProperty("ItlwmAWDLConfigSnapshotTemplateLength", uint32_t(length), 32);
+        setProperty("ItlwmAWDLConfigSnapshotParamsResult", uint32_t(status), 32);
+        setProperty("ItlwmAWDLConfigSnapshotCopyResult", uint32_t(result), 32);
+    }
     return result;
+}
+
+bool ItlAWDLInterface::copyFrameAddress(uint8_t *address)
+{
+    if (!address || !configurationLock || !nativeStarted || !nativeState.accept)
+        return false;
+    IOLockLock(configurationLock);
+    memcpy(address, localFrameAddress, sizeof(localFrameAddress));
+    IOLockUnlock(configurationLock);
+    return true;
 }
 
 void ItlAWDLInterface::observeDataFrame(const uint8_t *frame, size_t length)
@@ -2646,7 +2762,42 @@ IOReturn AirportItlwm::receiveAWDLActionFrame(mbuf_t packet, size_t frameLength,
 #endif
 }
 
+bool AirportItlwm::copyAWDLIwmAddress(uint8_t *address)
+{
 #if defined(ITL_AWDL_NATIVE)
+    if (awdlInterfaceTest && _fWorkloop && _fWorkloop->inGate() && awdlManagementInputEnabled && fAWDLInterface)
+        return static_cast<ItlAWDLInterface *>(fAWDLInterface)->copyFrameAddress(address);
+#endif
+    return false;
+}
+
+#if defined(ITL_AWDL_NATIVE)
+bool itlAWDLIwmAddress(IOEthernetController *owner, uint8_t *address)
+{
+    auto *controller = OSDynamicCast(AirportItlwm, owner);
+    return controller && controller->copyAWDLIwmAddress(address);
+}
+
+// A stable snapshot of macOS's requested AWDL channel sequence for the iwm
+// auxiliary-channel scheduler. The sequence is advisory; iwm applies its own
+// firmware and host channel-permission masks before selecting a visit.
+bool itlAWDLIwmChannelPlan(uint8_t *channels, uint32_t *version)
+{
+    if (!channels || !version)
+        return false;
+    const uint32_t before = itlAWDLPlanVersion;
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    memcpy(channels, itlAWDLPlanChannels, 16);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    if (!before || (before & 1) || before != itlAWDLPlanVersion)
+        return false;
+    for (unsigned i = 0; i < 16; ++i)
+        if (channels[i] && !ItlAWDL::fixedScheduleChannel(channels[i]))
+            return false;
+    *version = before;
+    return true;
+}
+
 IOReturn itlAWDLReceiveAction(IOEthernetController *owner, mbuf_t packet, size_t frameLength, uint32_t channel, int32_t rssi)
 {
     auto *controller = OSDynamicCast(AirportItlwm, owner);
@@ -2659,7 +2810,10 @@ IOReturn itlAWDLReceiveAction(IOEthernetController *owner, mbuf_t packet, size_t
 
 // ItlIwx.cpp, -itlawdlframedump: keeps a copy of a built sync frame (AWDLFrameDump.hpp).
 extern void itlAWDLFrameDumpTx(const uint8_t *frame, size_t length, uint64_t nowUS);
-IOReturn AirportItlwm::buildAWDLSyncProbe(mbuf_t *packet, uint64_t nowUS)
+IOReturn AirportItlwm::buildAWDLSyncProbe(mbuf_t *packet, uint64_t nowUS, uint8_t iwmChannel, bool iwmRocMode,
+                                          uint64_t iwmRocEpoch,
+                                          uint8_t iwmRocFirst, uint8_t iwmRocSecond,
+                                          const uint8_t *iwmRocPlan)
 {
 #if defined(ITL_AWDL_NATIVE)
     static uint32_t awdlSyncMIBuilt, awdlSyncPSFBuilt, awdlSyncFallbackBuilt, awdlSyncMIWanted, awdlSyncMIMissing,
@@ -2689,7 +2843,22 @@ IOReturn AirportItlwm::buildAWDLSyncProbe(mbuf_t *packet, uint64_t nowUS)
     // Read the radio's schedule once per frame so TLV 18 and TLV 4 use the same snapshot and each MI is counted once.
     // Slots that can't be encoded fall back to the fixed schedule in both TLVs, never in only one of them.
     uint8_t execSlots[16];
-    bool exec = itlAWDLExecPlan(execSlots);
+    const bool rocPlanRequested = ItlIwmAWDL::rocSyncPlanRequested(iwmRocMode, iwmRocEpoch);
+    bool exec = !iwmChannel && !rocPlanRequested && itlAWDLExecPlan(execSlots);
+    if (rocPlanRequested) {
+        if (iwmRocPlan) {
+            if (!ItlAWDL::encodableSchedule(iwmRocPlan)) {
+                interface->release();
+                IODelete(snapshot, ItlAWDLInterface::FrameConfiguration, 1);
+                setProperty("ItlwmAWDLSyncProbeStage", "iwm-native-plan-invalid");
+                return kIOReturnBadArgument;
+            }
+            memcpy(execSlots, iwmRocPlan, sizeof(execSlots));
+        } else {
+            ItlIwmAWDL::rocTxSchedule(iwmRocFirst ? iwmRocFirst : iwmChannel, iwmRocSecond, execSlots);
+        }
+        exec = true;
+    }
     if (exec && !ItlAWDL::encodableSchedule(execSlots))
         exec = false;
     const uint8_t *execPlan = exec ? execSlots : nullptr;
@@ -2698,13 +2867,14 @@ IOReturn AirportItlwm::buildAWDLSyncProbe(mbuf_t *packet, uint64_t nowUS)
     // a unicast MI macOS asked for goes first, to its peer, and doesn't count as the MI turn.
     uint8_t umiPeer[6] = {};
     size_t umiLength = 0;
-    const bool isUMI = itlAWDLUmiPending && itlAWDLUmiGo &&
+    const bool isUMI = !iwmChannel && itlAWDLUmiPending && itlAWDLUmiGo &&
         interface->takeUnicastMI(snapshot->staticTLVs, sizeof(snapshot->staticTLVs), &umiLength, umiPeer, nowUS,
                                  execPlan);
     const bool wantMI = !isUMI && (itlAWDLForceMI || (awdlProbeSequence & 1));   // forced MI
     size_t miLength = isUMI ? umiLength : 0;
     const bool isMI = isUMI || (wantMI &&
-        interface->copyMasterIndication(snapshot->staticTLVs, sizeof(snapshot->staticTLVs), &miLength, execPlan));
+        interface->copyMasterIndication(snapshot->staticTLVs, sizeof(snapshot->staticTLVs), &miLength, execPlan,
+                                       iwmChannel));
     const bool isPSF = !isMI && !wantMI && interface->hasMasterIndication();
     if (isMI) {
         snapshot->templateLength = miLength;
@@ -2751,18 +2921,21 @@ IOReturn AirportItlwm::buildAWDLSyncProbe(mbuf_t *packet, uint64_t nowUS)
     }
     ItlAWDL::ElectionAdvert electAdvert{};
     ItlAWDL::Clock electClock = ItlAWDL::ownClock();
-    const bool elect = itlAWDLClockState(&electAdvert, &electClock);
-    if (valid && !isMI && awdlExtendFrames &&
+    const bool elect = !iwmChannel && itlAWDLClockState(&electAdvert, &electClock);
+    const uint8_t fixedChannel = iwmChannel ? iwmChannel : uint8_t(itlAWDLFixedChannel());
+    if (valid && !isMI && (awdlExtendFrames || iwmChannel) &&
         !ItlAWDL::extendWithPeerTLVs(snapshot->staticTLVs, &snapshot->templateLength,
-                                     sizeof(snapshot->staticTLVs), snapshot->address, uint8_t(itlAWDLFixedChannel()),
-                                     uint8_t(itlAWDLChannelClass()), itlAWDLTwoStreams(), exec ? execSlots : nullptr,
-                                     elect ? &electAdvert : nullptr))
+                                     sizeof(snapshot->staticTLVs), snapshot->address, fixedChannel,
+                                     iwmChannel ? 0 : uint8_t(itlAWDLChannelClass()), !iwmChannel && itlAWDLTwoStreams(),
+                                     execPlan,
+                                     elect ? &electAdvert : nullptr, iwmChannel != 0))
     {
         setProperty("ItlwmAWDLPeerTLVs", "not-added");
         ++awdlSyncPeerTLVsRefused;
+        if (iwmChannel)
+            valid = false;
     }
     uint8_t sync[73]; size_t syncLength = 0;
-    const uint8_t fixedChannel = uint8_t(itlAWDLFixedChannel());
     // Sync parameter flags: 0x1800, as every Apple device sends (2026-11-27/28 frame dumps: iPhone and a real Mac both
     // 0x1800; ours was 0x1000). macOS's IO80211 parser doesn't read this word (parseAwdlSyncParamsTlv), so any
     // effect is in the peer's firmware; bit 0x0800's meaning isn't known.
@@ -2774,6 +2947,8 @@ IOReturn AirportItlwm::buildAWDLSyncProbe(mbuf_t *packet, uint64_t nowUS)
     uint16_t clockInitialAW = 0;
     if (elect)
         ItlAWDL::clockEpoch(electClock, nowUS, &clockEpochUS, &clockInitialAW);
+    if (rocPlanRequested)
+        clockEpochUS = iwmRocEpoch;
     const auto schedule = ItlAWDL::buildLocalFixedSchedule(settings, clockEpochUS, nowUS, clockInitialAW,
         sync, sizeof(sync), &syncLength, exec ? execSlots : nullptr);
     mbuf_t result = nullptr;
@@ -2805,7 +2980,8 @@ IOReturn AirportItlwm::buildAWDLSyncProbe(mbuf_t *packet, uint64_t nowUS)
                     mbuf_maxlen(result), &length) == ItlAWDL::BuildResult::Ready) {
                 mbuf_setlen(result,length); mbuf_pkthdr_setlen(result,length);
                 *packet = result; error = kIOReturnSuccess;
-                itlAWDLFrameDumpTx(static_cast<const uint8_t *>(mbuf_data(result)), length, nowUS);
+                if (!iwmChannel)
+                    itlAWDLFrameDumpTx(static_cast<const uint8_t *>(mbuf_data(result)), length, nowUS);
                 // A unicast MI doesn't take a turn of the MI/PSF alternation (its sequence number is still new).
                 awdlProbeSequence = uint16_t((awdlProbeSequence + (isUMI ? 2 : 1)) & 4095);
                 if (isUMI)
@@ -3062,6 +3238,28 @@ void itlAWDLPeerCacheKick()
         timer->release();
     }
 }
+
+IOReturn itlAWDLIwmBuildSyncProbe(IOEthernetController *owner, mbuf_t *packet, uint64_t nowUS, uint8_t channel)
+{
+    auto *controller = OSDynamicCast(AirportItlwm, owner);
+    if (!controller || !ItlAWDL::iwmSharedScheduleChannel(channel))
+        return kIOReturnBadArgument;
+    return controller->buildAWDLSyncProbe(packet, nowUS, channel, false, 0, 0, 0, nullptr);
+}
+
+IOReturn itlAWDLIwmBuildRocSync(IOEthernetController *owner, mbuf_t *packet, uint64_t nowUS,
+                                uint8_t channel, uint64_t epoch, uint8_t first, uint8_t second,
+                                const uint8_t *plan)
+{
+    auto *controller = OSDynamicCast(AirportItlwm, owner);
+    // epoch == 0 is the valid native-clock origin, not a missing request.
+    if (!controller || (channel != 6 && channel != 44 && channel != 149) ||
+        (first != 6 && first != 44 && first != 149) ||
+        (second && second != 6 && second != 44 && second != 149) ||
+        (plan && !ItlAWDL::encodableSchedule(plan)))
+        return kIOReturnBadArgument;
+    return controller->buildAWDLSyncProbe(packet, nowUS, channel, true, epoch, first, second, plan);
+}
 #endif
 
 // On the watchdog work loop (its timer and watchdogAction): the TX path's queued UMI results go to the AWDL
@@ -3291,6 +3489,38 @@ static void itlReportAWDLData(AirportItlwm *self)
 }
 
 // see itlAwStartState.
+// D6: the controller's postMessage can reject or silently drop AW events when called from the
+// driver's own work loop; count the outcomes so delivery loss is visible in one property.
+static uint32_t itlAwStartPostOK, itlAwStartPostFail, itlAwStartPostLastRC;
+static void itlAwStartCountRC(IOReturn rc)
+{
+    if (rc == kIOReturnSuccess)
+        ++itlAwStartPostOK;
+    else {
+        ++itlAwStartPostFail;
+        itlAwStartPostLastRC = rc;
+    }
+}
+
+#if defined(AIRPORT_WCL) || __IO80211_TARGET == __MAC_13_0
+// Only iwm routes the AW events through the controller: its builder runs on the driver's own
+// work loop and the kernel's peer manager only hears the controller-level postMessage (this is
+// what fixes "Did not get AW start event" on 9560). iwx stays on the interface's own postMessage.
+#define ITL_AW_POST(self, msg, data, len) do { \
+    if (itlAWDLIwmActive()) \
+        itlAwStartCountRC((self)->postMessage((self)->fAWDLInterface, (msg), (data), (len), false)); \
+    else if ((self)->fAWDLInterface) \
+        static_cast<ItlAWDLInterface *>((self)->fAWDLInterface)->postMessage((msg), (data), (len), false); \
+} while (0)
+#else
+// Sonoma's IO80211FamilyV2 headers expose no IO80211Controller postMessage(interface, ...)
+// overload, so post on the AWDL interface object directly there.
+#define ITL_AW_POST(self, msg, data, len) do { \
+    if ((self)->fAWDLInterface) \
+        static_cast<ItlAWDLInterface *>((self)->fAWDLInterface)->postMessage((msg), (data), (len), false); \
+} while (0)
+#endif
+
 static void itlAwStartFire(OSObject *owner, IOTimerEventSource *sender)
 {
     auto self = OSDynamicCast(AirportItlwm, owner);
@@ -3304,17 +3534,19 @@ static void itlAwStartFire(OSObject *owner, IOTimerEventSource *sender)
             static_cast<ItlAWDLInterface *>(self->fAWDLInterface)->runPeerCache();
     }
     // close the AW that just ended before opening the next one, as the chip does.
+    // AW events must reach IO80211AWDLPeerManager::reportDataPathEvents, which the kernel
+    // wires to IO80211Controller::postMessage (as AppleBCMWLANProximityInterface's producers
+    // do). Posting on the interface object alone stays in the interface's own dispatch and
+    // the peer manager never sees it - "Did not get AW start event" keeps storming.
     uint8_t end[40];
-    if (self->fAWDLInterface && itlAWDLAwEnd(end, sizeof(end)))
-        static_cast<ItlAWDLInterface *>(self->fAWDLInterface)->postMessage(APPLE80211_M_AWDL_AVAILABILITY_WINDOW_END, end,
-                                                                          sizeof(end), false);
-    if (self->fAWDLInterface && itlAWDLAwStart(ev, &next)) {
+    if (self->fAWDLInterface && itlAwEndBuilder(end, sizeof(end)))
+        ITL_AW_POST(self, APPLE80211_M_AWDL_AVAILABILITY_WINDOW_END, end, sizeof(end));
+    if (self->fAWDLInterface && itlAwStartBuilder(ev, &next)) {
         // D3: IO80211 samples the station's traffic from its AW-start handling (monitorInfraTraffic), so the
         // counts go in right before each AW start and every sample sees its own interval. A 1 s feed against
         // IO80211's ~1.049 s sample counted one interval twice about every 21 samples.
         ++itlInfraFeedsAw;
         self->reportInfraTraffic();
-        auto awdl = static_cast<ItlAWDLInterface *>(self->fAWDLInterface);
 #if defined(ITL_VENTURA)
         // Ventura 22H730: reportDataPathEvents' AW-start case copies the u32 at +0x04 into the peer manager's sync
         // state (ivars +0x4104; printState: 0 Stopped, 1 Master, 2 Slave, 3 NeMaster). actionFrameProcessInput drops
@@ -3331,13 +3563,13 @@ static void itlAwStartFire(OSObject *owner, IOTimerEventSource *sender)
             }
         }
 #endif
-        awdl->postMessage(APPLE80211_M_AWDL_AVAILABILITY_WINDOW_START, ev, sizeof(ev), false);
+        ITL_AW_POST(self, APPLE80211_M_AWDL_AVAILABILITY_WINDOW_START, ev, sizeof(ev));
         ++itlAwStartPosted;
         // D5: event 46 when the role changes, as the chip's master and slave events do.
         if (const uint32_t role = itlSyncRole.update(true, itlAWDLAwStartFollowing != 0)) {
             uint8_t payload[16] = {};
             memcpy(payload, &role, sizeof(role));
-            awdl->postMessage(46 /* sync role */, payload, sizeof(payload), false);
+            ITL_AW_POST(self, 46 /* sync role */, payload, sizeof(payload));
         }
     } else {
         ++itlAwStartIdle;
@@ -3562,6 +3794,9 @@ void AirportItlwm::watchdogAction(IOTimerEventSource *timer)
         snprintf(aw, sizeof(aw), "posted %u idle %u; sync role posts %u (now %u: 1 master, 2 slave)", itlAwStartPosted,
                  itlAwStartIdle, itlSyncRole.posts, itlSyncRole.posted);
         setProperty("ITLAWDLAwStartPosts", aw);
+        char rc[96];
+        snprintf(rc, sizeof(rc), "ok %u fail %u last 0x%x", itlAwStartPostOK, itlAwStartPostFail, itlAwStartPostLastRC);
+        setProperty("ITLAWDLAwStartPostRC", rc);
     }
     if (itlAwdlStatsState == 2 && itlAwStartWatch % 5 == 0) {
         char st[160];

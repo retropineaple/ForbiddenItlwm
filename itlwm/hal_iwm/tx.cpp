@@ -449,7 +449,7 @@ iwm_send_soc_conf(struct iwm_softc *sc)
 }
 
 int ItlIwm::
-iwm_send_update_mcc_cmd(struct iwm_softc *sc, const char *alpha2)
+iwm_send_update_mcc_cmd(struct iwm_softc *sc, const char *alpha2, ItlIwmAWDL::RocMccProfile *profile)
 {
     XYLog("%s\n", __FUNCTION__);
     struct iwm_mcc_update_cmd mcc_cmd;
@@ -477,6 +477,10 @@ iwm_send_update_mcc_cmd(struct iwm_softc *sc, const char *alpha2)
         mcc_cmd.source_id = IWM_MCC_SOURCE_GET_CURRENT;
     else
         mcc_cmd.source_id = IWM_MCC_SOURCE_OLD_FW;
+
+    if (profile && (mcc_cmd.source_id != IWM_MCC_SOURCE_GET_CURRENT ||
+        mcc_cmd.mcc != htole16('Z' << 8 | 'Z') || !resp_v3))
+        return ENOTSUP;
     
     if (resp_v3) { /* same size as resp_v2 */
         hcmd.len[0] = sizeof(struct iwm_mcc_update_cmd);
@@ -503,11 +507,37 @@ iwm_send_update_mcc_cmd(struct iwm_softc *sc, const char *alpha2)
         }
         
         resp = (struct iwm_mcc_update_resp_v3 *)pkt->data;
-        if (resp_len != sizeof(*resp) +
-            resp->n_channels * sizeof(resp->channels[0])) {
+        const size_t count = le32toh(resp->n_channels);
+        if (count != (resp_len - sizeof(*resp)) / sizeof(resp->channels[0]) ||
+            (resp_len - sizeof(*resp)) % sizeof(resp->channels[0])) {
             err = EIO;
             goto out;
         }
+#if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
+        if (profile) {
+            const auto status = le32toh(resp->status);
+            const size_t slots = nitems(iwm_nvm_channels_8000);
+            if (sc->sc_device_family != IWM_DEVICE_FAMILY_9000 || !count || count > slots ||
+                (status != IWM_MCC_RESP_NEW_CHAN_PROFILE && status != IWM_MCC_RESP_SAME_CHAN_PROFILE)) {
+                err = EIO;
+                goto out;
+            }
+            uint32_t flags[slots];
+            for (size_t i = 0; i < count; ++i) {
+                flags[i] = le32toh(resp->channels[i]);
+                for (unsigned j = 0; j < nitems(ItlIwmAWDL::rocDiagnosticChannels); ++j) {
+                    if (iwm_nvm_channels_8000[i] == ItlIwmAWDL::rocDiagnosticChannels[j])
+                        profile->flags[j] = flags[i];
+                }
+            }
+            profile->mask = ItlIwmAWDL::rocAllowedChannels(iwm_nvm_channels_8000, flags, count);
+            profile->listenMask = ItlIwmAWDL::rocListenAllowedChannels(iwm_nvm_channels_8000, flags, count);
+            profile->status = status;
+            profile->count = count;
+            profile->country = le16toh(resp->mcc);
+            profile->source = resp->source_id;
+        }
+#endif
     } else {
         struct iwm_mcc_update_resp_v1 *resp_v1;
         resp_len = iwm_rx_packet_payload_len(pkt);

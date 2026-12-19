@@ -26,6 +26,7 @@ class ItlAWDLInterface {
 public:
     struct FrameConfiguration { apple80211_awdl_sync_params parameters;
         bool hasRequestedTiming; uint8_t address[6]; size_t templateLength; uint8_t staticTLVs[32]; };
+    template <typename T> void setProperty(const char *, T, int = 0) {}
     void *configurationLock = this; bool nativeStarted=true;
     uint8_t localFrameAddress[6] = {2,1,2,3,4,5};
     struct Requested {
@@ -44,6 +45,7 @@ public:
     } frameTemplate;
     IOReturn copyFrameConfiguration(FrameConfiguration*);
 };
+static bool itlAWDLIwmActive() { return false; }   // the snapshot path's iwm-only diagnostics are off
 '''
 program += body
 program += r'''
