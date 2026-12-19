@@ -56,6 +56,8 @@ What each one does:
 
 ## Experimental
 
+This branch adds `-itlawdliwm` for a same-channel listener on the Cannon Point-LP AC 9461 and `-itlawdliwmtx` to enable its transmit queue. `-itlawdliwmforce` implies `-itlawdliwm` and bypasses the PCI/subsystem and firmware-name/version/capability allowlists, including the ROC feature gate, so the iwm AWDL path can be attempted on any device attached to the older iwm backend. It does not apply to iwx/iwn backends. This is an unsafe diagnostic override, not compatibility support: another card's firmware may reject commands, restart, or disrupt Wi-Fi. Use a USB EFI and remove the flag to recover. Runtime channel/regulatory checks and macOS build verification remain active. `-itlawdliwmroc` enables bounded auxiliary-channel visits. Add `-itlawdliwmrocplan` with ROC to follow macOS's requested 16-slot channel plan for receive-only or TX/RX experiments. Plan mode keeps the station-channel listener bound while the auxiliary station visits eligible off-channel entries; passive channels remain receive-only, and the firmware's active-channel mask gates TX slot by slot. If the native plan has no usable off-channel entries, the driver does not guess another channel. `-itlawdliwmrxdata` separately enables the listener's promiscuous data filter for AWDL unicast receive; it stays off by default because an AC 9461 firmware software error was observed with that filter enabled. `-itlawdliwmrxsample` is a separate diagnostic that stores one bounded sample of an action frame on the AWDL BSSID; it is off by default and may capture nearby-device AWDL metadata. See [the iwm experiment notes](IWM-AWDL-EXPERIMENT.md) for the exact hardware and build gates.
+
 **Each flag below says which version added it;** older versions ignore it. They're off by default. Without them the driver uses its tested set, which is the default from 0.7.0-alpha.2 and changes between releases (from 0.7.0-alpha.4 it includes Block Ack refill, for example), so it doesn't behave exactly like any one older release. Add them on top of the tested set to try them, and say in your report that you did.
 
 **What the scheduler needs.** Check `ioreg -l -w0 | grep -E '"ITLAWDLSched(Status|Sp)"'`: `ITLAWDLSchedStatus` says whether the scheduler is on, off by a flag, or in fallback (and why), and `ITLAWDLSchedSp` gives the details.
@@ -144,6 +146,26 @@ These restore earlier behaviour, for A/B testing only. Leave them off.
 | `-itlawdlcoexnoorder` | Lets short frames overtake a paused aggregate queue, as older builds did |
 | `-itlawdlcoexawhold`, `-itlawdlcoexbafilterhyst`, `-itlawdlcoexawsync0` | Older experiments. No gain was measured |
 | `-itlawdlnocoexbarefill` | Turns off Block Ack refill (on by default from 0.7.0-alpha.4), so frames reach the firmware only at the driver's next pass, as before |
+
+## iwm (Intel 9xxx) AWDL test flags
+
+The iwm AWDL backend is opt-in and changes nothing unless enabled. Tested on AC 9560 (`-itlawdliwmforce -itlawdliwmtx -itlawstart itlwm_cc=CN`).
+
+| Flag | Effect |
+| --- | --- |
+| `-itlawdliwm` | Add a native-address AWDL listener to the iwm station PHY on allowlisted devices |
+| `-itlawdliwmforce` | Implies `-itlawdliwm`; bypasses the iwm PCI/firmware compatibility allowlist. Unsafe on unknown firmware, but required for AC 9560 (`8086:a370`, sub `8086:0034`) |
+| `-itlawdliwmtx` | Adds the dedicated DQA TX queue for AWDL sync/data frames |
+| `-itlawdliwmawsync` | Learns the peer's availability windows from received AWDL sync frames and defers TX outside them |
+| `-itlawdliwmrate54` | Uses 54 Mbps for AWDL unicast data instead of the conservative default |
+| `-itlawdliwmht` | Allows HT rates for AWDL unicast data (with `-itlawdliwmrate54`) |
+| `-itlawdliwmvo` | Puts AWDL data in the VO access category; EDCA TXOP defaults to 3008 us |
+| `-itlwtxop=N` | Sets the EDCA TXOP in microseconds (1..8160); requires `-itlawdliwmvo` |
+| `-itlawdliwmba` | Sends AWDL data on the aggregation queue (TID 7) and reclaims completions from Block Ack notifications |
+| `-itlawstart` | Posts `APPLE80211_M_AWDL_AVAILABILITY_WINDOW_START`/`END` events from the iwm PeerSchedule clock so IO80211's peer manager sees the AW start |
+| `-itlawdliwmstallrec` | Opt-in TX stall recovery (off by default; enable only to reproduce the 9461 stall path) |
+
+Do not enable `-itlawdliwmrxdata`: the promiscuous data filter coincided with a firmware software error on AC 9461. `-itlawdliwmroc`, `-itlawdliwmroctx`, `-itlawdliwmrocplan`, `-itlawdliwmrocrate24`, `-itlawdliwmrxsample` are the older bounded ROC experiments described in `IWM-AWDL-EXPERIMENT.md`.
 
 ## Diagnostics and upstream flags
 

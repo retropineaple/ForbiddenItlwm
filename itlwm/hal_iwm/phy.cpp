@@ -431,12 +431,9 @@ iwm_send_dqa_cmd(struct iwm_softc *sc)
 int ItlIwm::
 iwm_binding_cmd(struct iwm_softc *sc, struct iwm_node *in, uint32_t action)
 {
-    struct iwm_binding_cmd cmd;
     struct iwm_phy_ctxt *phyctxt = in->in_phyctxt;
     uint32_t mac_id = IWM_FW_CMD_ID_AND_COLOR(in->in_id, in->in_color);
-    int i, err, active = (sc->sc_flags & IWM_FLAG_BINDING_ACTIVE);
-    uint32_t status;
-    size_t len;
+    int active = (sc->sc_flags & IWM_FLAG_BINDING_ACTIVE);
     
     if (action == IWM_FW_CTXT_ACTION_ADD && active) {
         XYLog("binding already added\n");
@@ -449,36 +446,33 @@ iwm_binding_cmd(struct iwm_softc *sc, struct iwm_node *in, uint32_t action)
     
     if (phyctxt == NULL) /* XXX race with iwm_stop() */
         return EINVAL;
-    
-    memset(&cmd, 0, sizeof(cmd));
-    
-    cmd.id_and_color
-    = htole32(IWM_FW_CMD_ID_AND_COLOR(phyctxt->id, phyctxt->color));
+
+    uint32_t status;
+    int err = iwm_send_binding(sc, IWM_FW_CMD_ID_AND_COLOR(phyctxt->id, phyctxt->color),
+        IEEE80211_IS_CHAN_2GHZ(phyctxt->channel), action, mac_id, IWM_FW_CTXT_INVALID, &status);
+    return !err && status ? EIO : err;
+}
+
+int ItlIwm::
+iwm_send_binding(struct iwm_softc *sc, uint32_t phy, bool is2GHz, uint32_t action,
+                 uint32_t mac, uint32_t second, uint32_t *status)
+{
+    struct iwm_binding_cmd cmd = {};
+    cmd.id_and_color = htole32(phy);
     cmd.action = htole32(action);
-    cmd.phy = htole32(IWM_FW_CMD_ID_AND_COLOR(phyctxt->id, phyctxt->color));
-    
-    cmd.macs[0] = htole32(mac_id);
-    for (i = 1; i < IWM_MAX_MACS_IN_BINDING; i++)
+    cmd.phy = htole32(phy);
+
+    cmd.macs[0] = htole32(mac);
+    cmd.macs[1] = htole32(second);
+    for (unsigned i = 2; i < IWM_MAX_MACS_IN_BINDING; i++)
         cmd.macs[i] = htole32(IWM_FW_CTXT_INVALID);
-    
-    if (IEEE80211_IS_CHAN_2GHZ(phyctxt->channel) ||
-        !isset(sc->sc_enabled_capa, IWM_UCODE_TLV_CAPA_CDB_SUPPORT))
-        cmd.lmac_id = htole32(IWM_LMAC_24G_INDEX);
-    else
-        cmd.lmac_id = htole32(IWM_LMAC_5G_INDEX);
-    
-    if (isset(sc->sc_enabled_capa, IWM_UCODE_TLV_CAPA_BINDING_CDB_SUPPORT))
-        len = sizeof(cmd);
-    else
-        len = sizeof(struct iwm_binding_cmd_v1);
-    
-    status = 0;
-    err = iwm_send_cmd_pdu_status(sc, IWM_BINDING_CONTEXT_CMD, len, &cmd,
-                                  &status);
-    if (err == 0 && status != 0)
-        err = EIO;
-    
-    return err;
+
+    cmd.lmac_id = htole32(is2GHz || !isset(sc->sc_enabled_capa, IWM_UCODE_TLV_CAPA_CDB_SUPPORT) ?
+        IWM_LMAC_24G_INDEX : IWM_LMAC_5G_INDEX);
+    const size_t len = isset(sc->sc_enabled_capa, IWM_UCODE_TLV_CAPA_BINDING_CDB_SUPPORT) ?
+        sizeof(cmd) : sizeof(struct iwm_binding_cmd_v1);
+    *status = 0;
+    return iwm_send_cmd_pdu_status(sc, IWM_BINDING_CONTEXT_CMD, len, &cmd, status);
 }
 
 int ItlIwm::
@@ -494,6 +488,34 @@ iwm_send_cmd(struct iwm_softc *sc, struct iwm_host_cmd *hcmd)
     }
     uint64_t epoch = dmaEpoch;
     bool submitted = false;
+#endif
+#if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
+    const bool scan = awdlRocTxEnabled && (hcmd->id == IWM_SCAN_OFFLOAD_REQUEST_CMD ||
+        hcmd->id == iwm_cmd_id(IWM_SCAN_REQ_UMAC, IWM_LONG_GROUP, 0));
+    struct ScanLease {
+        unsigned &scans;
+        uint64_t &guard;
+        bool active;
+        ~ScanLease()
+        {
+            if (!active)
+                return;
+            uint64_t uptime, ns;
+            clock_get_uptime(&uptime);
+            absolutetime_to_nanoseconds(uptime, &ns);
+            guard = ns / 1000 + 250000;
+            --scans;
+        }
+    } scanLease{awdlRocTx.scans, awdlRocTx.scanGuard, scan};
+    if (scan) {
+        ++awdlRocTx.scans;
+        const int result = iwm_awdl_roc_scan_barrier();
+        if (result)
+            return result;
+        // The stock scan functions set the active scan flags after returning.
+        // Keep the lease until the send returns and keep away TX paused long
+        // enough for the caller to install those flags.
+    }
 #endif
     struct iwm_tx_ring *ring = &sc->txq[sc->cmdqid];
     struct iwm_tfd *desc;

@@ -653,6 +653,9 @@ iwm_stop_device(struct iwm_softc *sc)
         return;
     }
     dmaEpoch++;
+#if defined(ITL_AWDL_NATIVE)
+    iwm_awdl_reset();
+#endif
 #endif
     XYLog("%s\n", __FUNCTION__);
     int chnl, ntries;

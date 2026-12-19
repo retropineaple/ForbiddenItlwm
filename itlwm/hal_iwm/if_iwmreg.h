@@ -4081,6 +4081,33 @@ struct iwm_mac_ctx_cmd {
     };
 } __packed; /* IWM_MAC_CONTEXT_CMD_API_S_VER_1 */
 
+/**
+ * struct iwm_mac_beacon_cmd - beacon template command payload
+ * ( IWM_BEACON_TEMPLATE_CMD = 0x91 )
+ * @byte_cnt: length of the beacon frame that follows this header
+ * @flags: low byte = rate code, high byte = IWM_MAC_BEACON_* flags
+ * @short_ssid: crc32 of the SSID (FILS only, 0 otherwise)
+ * @reserved: reserved
+ * @link_id: mac context id owning the beacon (== id_and_color id)
+ * @tim_idx: offset of the TIM IE from the first byte of the frame
+ * @tim_size: length of the TIM IE
+ * @ecsa_offset: offset of the ECSA IE, 0 when absent
+ * @csa_offset: offset of the CSA IE, 0 when absent
+ *
+ * The beacon frame itself is the second data buffer of the host command.
+ */
+struct iwm_mac_beacon_cmd_v10 {
+    uint16_t byte_cnt;
+    uint16_t flags;
+    uint32_t short_ssid;
+    uint32_t reserved;
+    uint32_t link_id;
+    uint32_t tim_idx;
+    uint32_t tim_size;
+    uint32_t ecsa_offset;
+    uint32_t csa_offset;
+} __packed; /* BEACON_TEMPLATE_CMD_API_S_VER_10..13 */
+
 static inline uint32_t iwm_reciprocal(uint32_t v)
 {
     if (!v)

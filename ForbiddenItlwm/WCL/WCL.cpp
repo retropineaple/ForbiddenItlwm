@@ -18,6 +18,9 @@
 #include <WCLScanDiag.hpp>
 
 extern IOCommandGate *_fCommandGate;
+// iwm standalone mode (-itlawdlunassoc, ItlIwm.cpp): true only when the iwm backend was
+// attached with the flag, never on iwx or a default iwm build.
+extern bool itlAWDLIwmUnassocEnabled(void);
 
 namespace {
 struct WCLTraceEntry { uint32_t ms; uint32_t id; uint32_t a; uint32_t b; char kind; };
@@ -436,7 +439,11 @@ IOReturn AirportItlwmSkywalkInterface::startWCLScan(apple80211ScanRequest *reque
         return kIOReturnBadArgument;
     }
     ieee80211com *ic = fHalService->get80211Controller();
-    if (!(ic->ic_if.if_flags & IFF_RUNNING)) {
+    // iwm standalone (-itlawdlunassoc) keeps the listener up with no network joined, where the
+    // interface has IFF_UP but not IFF_RUNNING; only then accept scans on IFF_UP alone so macOS
+    // can still discover and join networks. iwx and every other path keep requiring IFF_RUNNING.
+    const uint32_t scanReadyFlags = IFF_RUNNING | (itlAWDLIwmUnassocEnabled() ? IFF_UP : 0);
+    if (!(ic->ic_if.if_flags & scanReadyFlags)) {
         ++wclScanStats.notReady;
         return kIOReturnNotReady;
     }
@@ -800,7 +807,9 @@ IOReturn AirportItlwmSkywalkInterface::startWCLJoin(AirportWCL::JoinRequest &joi
         itlWCLTrace('j', 0, kIOReturnSuccess, 1);
         return kIOReturnSuccess;
     }
-    if (!supported || !(ic->ic_if.if_flags & IFF_RUNNING) || joinPending || scanPending) {
+    // Same iwm standalone exception as startWCLScan: IFF_UP alone only when -itlawdlunassoc is on.
+    if (!supported || !(ic->ic_if.if_flags & (IFF_RUNNING | (itlAWDLIwmUnassocEnabled() ? IFF_UP : 0))) ||
+        joinPending || scanPending) {
         explicit_bzero(&join, sizeof(join));
         return !supported ? kIOReturnUnsupported : kIOReturnBusy;
     }
@@ -917,8 +926,13 @@ IOReturn AirportItlwmSkywalkInterface::startWCLJoin(AirportWCL::JoinRequest &joi
     bzero(wclBeaconInfo, sizeof(wclBeaconInfo));
     disassocIsVoluntary = false;
     joinTimer->setTimeoutMS(30000);
+    // iwm standalone (-itlawdlunassoc) parks an unassociated interface in SCAN with no
+    // firmware scan running (iwm_scan() holds it), so treat that as idle too and kick
+    // iwm_scan() immediately; it sees ic_wcl_join_requested and runs a real scan whose
+    // end_scan() completes the join, instead of waiting for the next 20 s periodic scan.
     const bool scanIdle = ic->ic_state == IEEE80211_S_SCAN &&
-        ic->ic_awdl_unassoc_idle_scan && !ic->ic_wcl_scan_in_progress;
+        (ic->ic_awdl_unassoc_idle_scan || itlAWDLIwmUnassocEnabled()) &&
+        !ic->ic_wcl_scan_in_progress;
     if ((ic->ic_state != IEEE80211_S_SCAN || scanIdle) && ic->ic_newstate(ic, IEEE80211_S_SCAN, -1)) {
         joinPending = false;
         joinTimer->cancelTimeout();

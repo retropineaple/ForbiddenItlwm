@@ -125,6 +125,10 @@
 #include <IOKit/IODMACommand.h>
 
 #include "rs.h"
+#include <ItlAWDLTargets.hpp>
+#if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
+#include <AWDLIwmReceive.hpp>
+#endif
 
 struct iwm_rx_radiotap_header {
     struct ieee80211_radiotap_header wr_ihdr;
@@ -509,6 +513,20 @@ struct iwm_ba_task_data {
     uint32_t        stop_tidmask;
 };
 
+#if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
+struct iwm_awdl_rx_state {
+    ItlAWDL::IwmRxPeers peers;
+    uint32_t listener_context_frames, listener_non_awdl_data;
+    uint32_t action, action_forwarded, action_refused, zero_pad_trimmed;
+    uint32_t action_parse_not_awdl, action_parse_unsupported, action_parse_malformed;
+    uint32_t action_station_passthrough;
+    uint32_t data, data_handed_off, data_unknown_peer;
+    uint32_t malformed, wrong_channel, wrong_address, no_buffer, last_error;
+    uint8_t action_sample[128];
+    uint8_t action_sample_length, action_sample_result, action_sample_category, action_sample_subtype;
+};
+#endif
+
 struct iwm_softc {
 	struct device sc_dev;
 	struct ieee80211com sc_ic;
@@ -551,6 +569,9 @@ struct iwm_softc {
 	/* TX/RX rings. */
 	struct iwm_tx_ring txq[IWM_MAX_QUEUES];
 	struct iwm_rx_ring rxq;
+#if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
+    struct iwm_awdl_rx_state sc_awdl_rx;
+#endif
 	int qfullmsk;
     int cmdqid;
     
@@ -615,6 +636,11 @@ struct iwm_softc {
 	 * don't have the luxury of waiting for quiescense.
 	 */
 	int sc_generation;
+	uint8_t sc_awdl_addr[IEEE80211_ADDR_LEN];
+	uint8_t sc_awdl_channel;
+#ifdef AIRPORT_VTD
+	uint16_t sc_awdl_nvm_flags[IEEE80211_CHAN_MAX + 1];
+#endif
 
 //	struct rwlock ioctl_rwl;
 

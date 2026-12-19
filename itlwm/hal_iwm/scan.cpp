@@ -833,6 +833,16 @@ iwm_mcc_update(struct iwm_softc *sc, struct iwm_mcc_chub_notif *notif)
         (*sc->sc_ic.ic_event_handler)(&sc->sc_ic, IEEE80211_EVT_COUNTRY_CODE_UPDATE, NULL);
     }
     sc->sc_fw_mcc_int = notif->mcc;
+#if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
+    if (awdlRocEnabled) {
+        ++awdlRocRevision;
+        iwm_awdl_roc_tx_stop();
+        awdlRocMask = 0;
+        awdlRocHome = 0;
+        if (awdlRocNext == UINT64_MAX)
+            awdlRocNext = 0;
+    }
+#endif
     
     if (ifp->if_flags & IFF_DEBUG) {
         DPRINTFN(3, ("%s: firmware has detected regulatory domain '%s' "
@@ -951,6 +961,36 @@ iwm_scan(struct iwm_softc *sc)
     struct _ifnet *ifp = IC2IFP(ic);
     int err;
     
+#if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
+    // -itlawdlunassoc: with no network joined the PHY has to stay on the standalone
+    // AWDL channel so the listener can hear the peer and its own sync frames
+    // complete. Report the SCAN transition (iwm_init() waits for it) but hold
+    // the firmware scan back while a scan just ran, otherwise it yanks the
+    // radio off 149 every ~3 s and keeps RX/TX from ever making progress.
+    // iwm_awdl_tick() lets a real scan through every 20 s while the listener is
+    // idle, so Wi-Fi can still discover networks. A WCL join request bypasses the
+    // hold: the join is completed by ieee80211_end_scan() from a real scan, so a
+    // synthetic ScanDone leaves it waiting for the next periodic scan and it
+    // times out at airportd's 10 s join timer.
+    if (awdlStandaloneEnabled && iwm_awdl_associated_channel() == 0 &&
+        awdlLastScanEndUS && !awdlRealScanRequested && !ic->ic_wcl_join_requested) {
+        uint64_t abs = 0, ns = 0;
+        clock_get_uptime(&abs);
+        absolutetime_to_nanoseconds(abs, &ns);
+        if (ns / 1000 - awdlLastScanEndUS < 20000000ULL) {
+            ic->ic_flags &= ~(IEEE80211_F_BGSCAN | IEEE80211_F_ASCAN);
+            ic->ic_state = IEEE80211_S_SCAN;
+            wakeupOn(&ic->ic_state);
+            // Tell WCL the scan finished right away. Leaving a WCL request
+            // pending keeps macOS in "scanning" state (blocking AWDL data and
+            // AirDrop) until its 20 s timeout.
+            if (ic->ic_wcl_scan_requested && ic->ic_event_handler)
+                (*ic->ic_event_handler)(ic, IEEE80211_EVT_SCAN_DONE, NULL);
+            return 0;
+        }
+    }
+#endif
+    
     if (sc->sc_flags & IWM_FLAG_BGSCAN) {
         err = iwm_scan_abort(sc);
         if (err) {
@@ -972,6 +1012,20 @@ iwm_scan(struct iwm_softc *sc)
         err = iwm_lmac_scan(sc, 0);
     if (err && err != 1) {
         XYLog("%s: %d could not initiate scan, err=%d\n", DEVNAME(sc), __LINE__, err);
+#if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
+        // -itlawdlunassoc: if the firmware scan request fails before SCANNING is
+        // ever set, iwm_awdl_tick()'s pending trigger would stay set forever and
+        // block every later periodic scan. Record the failure as a completed
+        // scan so the tick waits its normal interval and retries.
+        if (awdlStandaloneEnabled && iwm_awdl_associated_channel() == 0) {
+            uint64_t abs = 0, ns = 0;
+            clock_get_uptime(&abs);
+            absolutetime_to_nanoseconds(abs, &ns);
+            awdlLastScanEndUS = ns / 1000;
+            awdlScanTriggerPending = false;
+            awdlRealScanRequested = false;
+        }
+#endif
         return err;
     }
     
@@ -983,6 +1037,19 @@ iwm_scan(struct iwm_softc *sc)
         ieee80211_setmode(ic, IEEE80211_MODE_AUTO);
     
     sc->sc_flags |= IWM_FLAG_SCANNING;
+#if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
+    // -itlawdlunassoc: remember when this firmware scan started so a lost
+    // scan-complete notification (leaves IWM_FLAG_SCANNING set forever) can be
+    // recovered from iwm_newstate_task instead of waiting for the AWDL tick,
+    // which is blocked while IWM_FLAG_SHUTDOWN is set.
+    if (awdlStandaloneEnabled && iwm_awdl_associated_channel() == 0) {
+        uint64_t abs = 0, ns = 0;
+        clock_get_uptime(&abs);
+        absolutetime_to_nanoseconds(abs, &ns);
+        awdlScanHeldUS = ns / 1000;
+        awdlRealScanRequested = false;
+    }
+#endif
     if (ifp->if_flags & IFF_DEBUG)
         XYLog("%s: %s -> %s\n", ifp->if_xname,
               ieee80211_state_name[ic->ic_state],

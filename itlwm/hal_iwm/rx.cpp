@@ -122,6 +122,211 @@
 #include "ItlIwm.hpp"
 #include <net80211/ieee80211_priv.h>
 
+#if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
+#include "IwmAWDLBeacon.hpp"
+#include <kern/clock.h>
+
+extern IOReturn itlAWDLReceiveAction(IOEthernetController *, mbuf_t, size_t, uint32_t, int32_t);
+extern void itlAWDLObserveData(IOEthernetController *, const uint8_t *, size_t);
+
+// Borrow the original MPDU. Returning true tells the caller to free it before
+// any of the station's peer lookup, decryption, or receive accounting.
+bool ItlIwm::
+iwm_awdl_receive(struct iwm_softc *sc, mbuf_t m, unsigned channel, int32_t rssi, uint8_t macContext)
+{
+    using namespace ItlAWDL;
+    if (mbuf_next(m) || !getMainWorkLoop()->inGate())
+        return false;
+
+    const unsigned listen = iwm_awdl_rx_channel();
+    const bool rocFrame = awdlRocEnabled && awdlRocHome && channel == awdlRocChannel &&
+        awdlRoc.phase != ItlIwmAWDL::RocWindow::Idle &&
+        !(sc->sc_flags & (IWM_FLAG_SCANNING | IWM_FLAG_BGSCAN)) &&
+        iwm_awdl_associated_channel() == awdlRocHome;
+    if (!listen || (rocFrame && listen != channel))
+        return rocFrame; // Keep auxiliary traffic out of station decryption and duplicate accounting.
+    if (!awdlBound && !rocFrame)
+        return false; // During an auxiliary visit normal Wi-Fi still uses its own receive path.
+    const bool rocData = rocFrame && awdlRocTxEnabled && channel == awdlRocTxChannel;
+    const auto *bytes = static_cast<const uint8_t *>(mbuf_data(m));
+    const auto frame = inspectIwmRx(bytes, mbuf_len(m), channel, listen, sc->sc_awdl_addr);
+    auto &rx = sc->sc_awdl_rx;
+    const bool listenerContext = isIwmAwdlListenerContext(macContext);
+    if (listenerContext)
+        ++rx.listener_context_frames;
+    const uint8_t stationMacId = uint8_t(awdlStationMac & IWM_FW_CTXT_ID_MSK);
+    if (dropNonAwdlDataFromListener(bytes, mbuf_len(m), macContext, stationMacId)) {
+        ++rx.listener_non_awdl_data;
+        return true;
+    }
+    if (frame.actionCandidate) {
+        switch (frame.actionResult) {
+            case ParseResult::NotAWDL: ++rx.action_parse_not_awdl; break;
+            case ParseResult::Unsupported: ++rx.action_parse_unsupported; break;
+            case ParseResult::Malformed: ++rx.action_parse_malformed; break;
+            case ParseResult::Valid: break;
+        }
+        if (awdlRxSampleEnabled && !rx.action_sample_length) {
+            rx.action_sample_length = uint8_t(MIN(mbuf_len(m), sizeof(rx.action_sample)));
+            rx.action_sample_result = uint8_t(frame.actionResult);
+            rx.action_sample_category = frame.actionCategory;
+            rx.action_sample_subtype = frame.actionSubtype;
+            memcpy(rx.action_sample, bytes, rx.action_sample_length);
+        }
+    }
+    // M2c probe: a Block Ack action frame is not AWDL traffic and is handed to
+    // net80211 below, so parse it here purely for observability.
+    if (awdlBaEnabled && !rocFrame && frame.actionCandidate && frame.actionCategory == 3) {
+        ++awdlBaSeen;
+        const size_t baLength = trimZeroPadding(bytes, mbuf_len(m));
+        if (awdlBaSeen == 1) {
+            awdlBaSampleLen = uint8_t(MIN(baLength, sizeof(awdlBaSample)));
+            memcpy(awdlBaSample, bytes, awdlBaSampleLen);
+        }
+        AddbaAnswer baAnswer = {};
+        if (baLength >= 26 && parseAddbaAnswer(bytes, baLength, sc->sc_awdl_addr, &baAnswer)) {
+            ++awdlBaAnswers;
+            awdlBaStatus = baAnswer.status;
+            awdlBaToken = baAnswer.token;
+            awdlBaAccepted = baAnswer.status == 0 && baAnswer.immediate;
+        }
+    }
+    switch (frame.kind) {
+        case IwmRxKind::Station:
+            if (frame.actionCandidate && frame.actionResult == ParseResult::NotAWDL && !rocFrame)
+                ++rx.action_station_passthrough;
+            return rocFrame;
+        case IwmRxKind::WrongChannel:
+            ++rx.wrong_channel;
+            return true;
+        case IwmRxKind::WrongAddress:
+            ++rx.wrong_address;
+            return true;
+        case IwmRxKind::Malformed:
+            ++rx.malformed;
+            return true;
+        case IwmRxKind::Action:
+            if (rocFrame)
+                ++awdlRocObserved;
+            ++rx.action;
+            rx.zero_pad_trimmed += frame.length != mbuf_len(m);
+            break;
+        case IwmRxKind::Data:
+            if (rocFrame && !rocData)
+                return true; // A listen-only or exploratory visit receives actions only.
+            ++rx.data;
+            if (frame.length >= 500) {
+                uint64_t ru = 0, rns = 0;
+                clock_get_uptime(&ru);
+                absolutetime_to_nanoseconds(ru, &rns);
+                awdlBigRxUS = rns / 1000;
+            }
+            break;
+    }
+
+    uint64_t uptime, nowNs;
+    clock_get_uptime(&uptime);
+    absolutetime_to_nanoseconds(uptime, &nowNs);
+    const bool action = frame.kind == IwmRxKind::Action;
+    // A peer heard on the station's channel cannot authorize auxiliary RX.
+    auto &peers = rocFrame ? awdlRocRxPeers : rx.peers;
+    if (action) {
+        if (!rocFrame)
+            peers.heard(bytes + 10, nowNs);
+    } else if (!peers.known(bytes + 10, nowNs)) {
+        ++rx.data_unknown_peer;
+        return true;
+    }
+    // M1: feed the shared timeline. Sync frames carry the peer's windows; data
+    // from the same peer calibrates which entries it is really awake in.
+    if (!rocFrame)
+        iwm_aw_sync_note(bytes, frame.length, channel, nowNs / 1000);
+    // M2c probe: the peer's answer to our ADDBA request over AWDL.
+    if (action && awdlBaEnabled && !rocFrame) {
+        AddbaAnswer answer = {};
+        if (parseAddbaAnswer(bytes, frame.length, sc->sc_awdl_addr, &answer)) {
+            ++awdlBaAnswers;
+            awdlBaStatus = answer.status;
+            awdlBaToken = answer.token;
+            awdlBaAccepted = answer.status == 0 && answer.immediate;
+        }
+    }
+
+    mbuf_t copy = nullptr;
+    if (mbuf_getpacket(MBUF_DONTWAIT, &copy) || !copy || mbuf_next(copy) ||
+        !copyIwmRxForNative(bytes, frame.length, static_cast<uint8_t *>(mbuf_data(copy)),
+                           mbuf_trailingspace(copy))) {
+        ++rx.no_buffer;
+        if (copy)
+            mbuf_freem(copy);
+        return true;
+    }
+
+    const size_t nativeLength = frame.length + kIwmRxFcsBytes;
+    mbuf_setlen(copy, nativeLength);
+    mbuf_pkthdr_setlen(copy, nativeLength);
+    if (action) {
+        const auto result = itlAWDLReceiveAction(getController(), copy, frame.length, channel, rssi);
+        if (result == kIOReturnSuccess) {
+            ++rx.action_forwarded;
+            if (rocFrame) {
+                ++awdlRocForwarded;
+                // Only a successfully submitted management frame from a
+                // confirmed visit on the selected channel admits its peer.
+                if (rocData && channel == awdlRocTxChannel && iwm_awdl_rx_channel() == channel)
+                    peers.heard(bytes + 10, nowNs);
+            }
+        } else {
+            ++rx.action_refused;
+            rx.last_error = uint32_t(result);
+        }
+    } else {
+        itlAWDLObserveData(getController(), static_cast<const uint8_t *>(mbuf_data(copy)), nativeLength);
+        ++rx.data_handed_off;
+    }
+    mbuf_freem(copy);
+    return true;
+}
+
+void ItlIwm::
+iwm_awdl_publish_rx(struct iwm_softc *sc)
+{
+    auto *controller = getController();
+    if (!controller)
+        return;
+    const auto &rx = sc->sc_awdl_rx;
+    controller->setProperty("ITLAWDLCoexAwdlAction", rx.action, 32);
+    controller->setProperty("ITLAWDLCoexForwarded", rx.action_forwarded, 32);
+    controller->setProperty("ITLAWDLCoexForwardRefused", rx.action_refused, 32);
+    controller->setProperty("ITLAWDLCoexForwardLastError", rx.last_error, 32);
+    controller->setProperty("ITLAWDLCoexZeroPadTrimmed", rx.zero_pad_trimmed, 32);
+    controller->setProperty("ITLAWDLCoexRxListenerContext", rx.listener_context_frames, 32);
+    controller->setProperty("ITLAWDLCoexRxListenerNonAwdlData", rx.listener_non_awdl_data, 32);
+    controller->setProperty("ITLAWDLCoexDataRx", rx.data, 32);
+    controller->setProperty("ITLAWDLCoexDataRxHandedOff", rx.data_handed_off, 32);
+    controller->setProperty("ITLAWDLCoexDataRxUnknownPeer", rx.data_unknown_peer, 32);
+    controller->setProperty("ITLAWDLCoexRxMalformed", rx.malformed, 32);
+    controller->setProperty("ITLAWDLCoexRxOffChannel", rx.wrong_channel, 32);
+    controller->setProperty("ITLAWDLCoexRxWrongAddress", rx.wrong_address, 32);
+    controller->setProperty("ITLAWDLCoexRxNoBuffer", rx.no_buffer, 32);
+    controller->setProperty("ITLAWDLCoexRxActionParseNotAwdl", rx.action_parse_not_awdl, 32);
+    controller->setProperty("ITLAWDLCoexRxActionParseUnsupported", rx.action_parse_unsupported, 32);
+    controller->setProperty("ITLAWDLCoexRxActionParseMalformed", rx.action_parse_malformed, 32);
+    controller->setProperty("ITLAWDLCoexRxActionStationPass", rx.action_station_passthrough, 32);
+    controller->setProperty("ITLAWDLCoexRxActionSampleEnabled", awdlRxSampleEnabled);
+    if (rx.action_sample_length) {
+        controller->setProperty("ITLAWDLCoexRxActionSampleLength", rx.action_sample_length, 32);
+        controller->setProperty("ITLAWDLCoexRxActionSampleResult", rx.action_sample_result, 32);
+        controller->setProperty("ITLAWDLCoexRxActionSampleCategory", rx.action_sample_category, 32);
+        controller->setProperty("ITLAWDLCoexRxActionSampleSubtype", rx.action_sample_subtype, 32);
+        if (auto *sample = OSData::withBytes(rx.action_sample, rx.action_sample_length)) {
+            controller->setProperty("ITLAWDLCoexRxActionSample", sample);
+            sample->release();
+        }
+    }
+}
+#endif
+
 void ItlIwm::
 iwm_disable_rx_dma(struct iwm_softc *sc)
 {
@@ -413,6 +618,15 @@ iwm_rx_mpdu(struct iwm_softc *sc, mbuf_t m, void *pktdata,
     mbuf_pkthdr_setlen(m, len);
     mbuf_setlen(m, len);
     
+#if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
+    if (iwm_awdl_active(sc) &&
+        iwm_awdl_receive(sc, m, letoh32(phy_info->channel), iwm_get_signal_strength(sc, &rx_status, phy_info),
+                         0xff)) {
+        mbuf_freem(m);
+        return;
+    }
+#endif
+
     if (iwm_rx_hwdecrypt(sc, m, rx_pkt_status, &rxi)) {
         mbuf_freem(m);
         return;
@@ -850,8 +1064,36 @@ iwm_rx_mpdu_mq(struct iwm_softc *sc, mbuf_t m, void *pktdata,
         return;
     }
     
-    if (!(desc->status & htole16(IWM_RX_MPDU_RES_STATUS_CRC_OK)) ||
-        !(desc->status & htole16(IWM_RX_MPDU_RES_STATUS_OVERRUN_OK))) {
+    const bool goodStatus = (desc->status & htole16(IWM_RX_MPDU_RES_STATUS_CRC_OK)) &&
+        (desc->status & htole16(IWM_RX_MPDU_RES_STATUS_OVERRUN_OK));
+#if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
+    const bool activeRocWindow = awdlRocEnabled && !awdlRocBlocked && awdlRocHome &&
+        awdlRoc.phase == ItlIwmAWDL::RocWindow::Running &&
+        !(sc->sc_flags & (IWM_FLAG_SCANNING | IWM_FLAG_BGSCAN)) &&
+        iwm_awdl_associated_channel() == awdlRocHome;
+    if (activeRocWindow) {
+        ++awdlRocWindowMpdu;
+        awdlRocWindowLastChannel = desc->v1.channel;
+        awdlRocWindowLastStatus = le16toh(desc->status);
+        if (desc->v1.channel != awdlRocChannel)
+            ++awdlRocWindowOtherChannelMpdu;
+        if (!goodStatus)
+            ++awdlRocWindowBadStatus;
+    }
+    const bool candidateChannel = awdlRocEnabled && !awdlRocBlocked && awdlRocHome &&
+        desc->v1.channel == awdlRocChannel && awdlRoc.phase != ItlIwmAWDL::RocWindow::Idle &&
+        !(sc->sc_flags & (IWM_FLAG_SCANNING | IWM_FLAG_BGSCAN));
+    const bool inRoc = candidateChannel && iwm_awdl_rx_channel() == desc->v1.channel;
+    if (inRoc) {
+        if (goodStatus)
+            ++awdlRocMpdu;
+        else
+            ++awdlRocMpduBad;
+    } else if (candidateChannel && goodStatus) {
+        ++awdlRocUnconfirmedMpdu;
+    }
+#endif
+    if (!goodStatus) {
         mbuf_freem(m);
         return; /* drop */
     }
@@ -882,6 +1124,17 @@ iwm_rx_mpdu_mq(struct iwm_softc *sc, mbuf_t m, void *pktdata,
     mbuf_setdata(m, (uint8_t*)pktdata + sizeof(*desc), len);
     mbuf_pkthdr_setlen(m, len);
     mbuf_setlen(m, len);
+
+#if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
+    if (inRoc && len >= sizeof(struct ieee80211_frame)) {
+        const auto *wh = static_cast<const struct ieee80211_frame *>(mbuf_data(m));
+        if (wh->i_fc[0] == IEEE80211_FC0_SUBTYPE_BEACON)
+            ++awdlRocBeacons;
+        if (wh->i_fc[0] == IEEE80211_FC0_SUBTYPE_ACTION &&
+            !memcmp(wh->i_addr3, ItlAWDL::kIwmRxAwdlBssid, sizeof(wh->i_addr3)))
+            ++awdlRocActionCandidates;
+    }
+#endif
     
     /* Account for padding following the frame header. */
     if (desc->mac_flags2 & IWM_RX_MPDU_MFLG2_PAD) {
@@ -954,6 +1207,26 @@ iwm_rx_mpdu_mq(struct iwm_softc *sc, mbuf_t m, void *pktdata,
         }
     }
     
+#if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
+    // Compare the SSID only after the CRC check and firmware padding removal.
+    // Keep ordinary scans separate from confirmed firmware AUX visits.
+    if (awdlRocBeaconFingerprint && desc->v1.channel == 6 &&
+        ItlIwmAWDL::matchingBeacon(static_cast<const uint8_t *>(mbuf_data(m)),
+                                  mbuf_len(m), awdlRocBeaconFingerprint)) {
+        if (inRoc)
+            ++awdlRocTargetBeacons;
+        else if (sc->sc_flags & (IWM_FLAG_SCANNING | IWM_FLAG_BGSCAN))
+            ++awdlRocTargetScanBeacons;
+        else
+            ++awdlRocTargetOutsideWindow;
+    }
+    if (awdlEnabled && iwm_awdl_receive(sc, m, desc->v1.channel,
+        iwm_rxmq_get_signal_strength(sc, &rx_status, le32toh(desc->v1.rate_n_flags), desc), desc->v1.mac_context)) {
+        mbuf_freem(m);
+        return;
+    }
+#endif
+
     /*
      * Verify decryption before duplicate detection. The latter uses
      * the TID supplied in QoS frame headers and this TID is implicitly
@@ -1261,6 +1534,9 @@ iwm_rx_pkt(struct iwm_softc *sc, struct iwm_rx_data *data, struct mbuf_list *ml)
             case IWM_REPLY_THERMAL_MNG_BACKOFF:
             case IWM_NVM_ACCESS_CMD:
             case IWM_MCC_UPDATE_CMD:
+#if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
+            case IWM_HOT_SPOT_CMD:
+#endif
             case IWM_TIME_EVENT_CMD: {
                 size_t pkt_len;
                 
@@ -1340,6 +1616,13 @@ iwm_rx_pkt(struct iwm_softc *sc, struct iwm_rx_data *data, struct mbuf_list *ml)
                 SYNC_RESP_STRUCT(notif, pkt, struct iwm_time_event_notif *);
                 if (!IWM_NOTIF_FITS(pkt, struct iwm_time_event_notif))
                     break;
+#if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
+                if (awdlRocEnabled && iwm_rx_packet_payload_len(pkt) == sizeof(*notif) &&
+                    le32toh(notif->id_and_color) == ItlIwmAWDL::rocAuxMac) {
+                    iwm_awdl_roc_notify(*notif);
+                    break;
+                }
+#endif
                 
                 if (sc->sc_time_event_uid != le32toh(notif->unique_id))
                     break;
