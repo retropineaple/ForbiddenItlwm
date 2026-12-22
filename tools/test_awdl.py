@@ -42,6 +42,7 @@ subprocess.run(["python3", str(root / "tests/node_cache_join.py")], check=True)
 subprocess.run(["python3", str(root / "tests/ht_primary_channel.py")], check=True)
 subprocess.run(["python3", str(root / "tests/wcl_enterprise_link.py")], check=True)
 subprocess.run(["python3", str(root / "tests/wcl_lid_wake.py")], check=True)
+subprocess.run(["python3", str(root / "tests/iwx_enable_wakeup.py")], check=True)
 subprocess.run(["python3", str(root / "tests/awdl_tlc_rates.py")], check=True)
 subprocess.run(["python3", str(root / "tests/awdl_scan_visibility.py")], check=True)
 # The pattern set for the bluetoothd installed here (PR #1); 26.7.1's set elsewhere.
