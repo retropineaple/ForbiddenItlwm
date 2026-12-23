@@ -302,6 +302,15 @@ static_assert(sizeof(randomAddressFind1573) == sizeof(randomAddressReplace1573),
 static const uint8_t extendedConnectionFind1573[] = { 0x0f,0xb6,0xbd,0x5e,0xff,0xff,0xff,0xe8,0x24,0xd1,0xd3,0xff };
 static const uint8_t extendedConnectionReplace1573[] = { 0xbf,0x01,0x00,0x00,0x00,0x90,0x90,0xe8,0x24,0xd1,0xd3,0xff };
 static_assert(sizeof(extendedConnectionFind1573) == sizeof(extendedConnectionReplace1573), "patch size");
+// macOS 15.8.4 (24H326), from a tester's Mac (tools/check-my-mac.pl). Advertising, scanning, dupFilter and advertisingSets
+// match the 15.8.3 set. These two sites keep their instructions; both call displacements are 0xfc lower than in 15.8.3.
+// File offsets: randomAddress 0x49d7fe (the only candidate by shape), extendedConnection 0x49d44e (0x3b0 apart, as in 15.7.3).
+static const uint8_t randomAddressFind1584[] = { 0x83,0xb8,0xf8,0x02,0x00,0x00,0x03,0x77,0x23,0x31,0xff,0xe8,0x5d,0xaa,0xd2,0xff };
+static const uint8_t randomAddressReplace1584[] = { 0x83,0xb8,0xf8,0x02,0x00,0x00,0x03,0x77,0x23,0x90,0x90,0x90,0x90,0x90,0x90,0x90 };
+static_assert(sizeof(randomAddressFind1584) == sizeof(randomAddressReplace1584), "patch size");
+static const uint8_t extendedConnectionFind1584[] = { 0x0f,0xb6,0xbd,0x5e,0xff,0xff,0xff,0xe8,0x04,0xce,0xd3,0xff };
+static const uint8_t extendedConnectionReplace1584[] = { 0xbf,0x01,0x00,0x00,0x00,0x90,0x90,0xe8,0x04,0xce,0xd3,0xff };
+static_assert(sizeof(extendedConnectionFind1584) == sizeof(extendedConnectionReplace1584), "patch size");
 // The advertising set count for chipset 0, as on Tahoe (advertisingSetsFind there): 15.8.3 0x1002ff1ae, chipset at
 // +0x2f8. The window runs from the chipset load to the je it removes, with no call in it. Byte-identical in every
 // Sequoia build checked. File offsets: 15.7.3 @ 0x2fee3d, 15.7.8 and 15.7.9 @ 0x2ff07d, 15.8 to 15.8.3 @ 0x2ff1cd.
@@ -570,6 +579,8 @@ static const Patch kPatches[] = {
     BTLEADV_PATCH(scanningFind157, scanningReplace157, true),
     BTLEADV_PATCH(randomAddressFind1573, randomAddressReplace1573, false),
     BTLEADV_PATCH(extendedConnectionFind1573, extendedConnectionReplace1573, false),
+    BTLEADV_PATCH(randomAddressFind1584, randomAddressReplace1584, false),
+    BTLEADV_PATCH(extendedConnectionFind1584, extendedConnectionReplace1584, false),
 #elif defined(BTLEADV_VENTURA)
     BTLEADV_IRK(irkVscPort6Find, irkVscPort6Replace),
     Patch{localKeysFind, localKeysReplace, sizeof(localKeysFind), false, false, true},

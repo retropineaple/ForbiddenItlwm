@@ -21,7 +21,9 @@
 // IO80211Family virtual tables; the AWDL subclass audited against them). 24H32 is binary-identical to 24H23,
 // and 24H230 and 24H232 carry 24H241's kernel and IO80211Family. The 15.7.x builds 24G419, 24G517 and 24G830:
 // the same six IO80211 tables and AWDL, interface and buffer code as 24H23 (they differ in NAN code only),
-// IOSkywalkFamily's tables identical, all imports present. Other 15.8.x kernels (xnu-11417.140.69.71x) are
+// IOSkywalkFamily's tables identical, all imports present. 24H326 (15.8.4) from a tester's
+// tools/check-my-mac.pl report instead: the six IO80211 tables' sizes and names, the AWDL layouts it checks
+// and every import match, and AirDrop ran on it on hardware. Other 15.8.x kernels (xnu-11417.140.69.71x) are
 // allowed as "expected": the runtime vtable check still has to pass.
 // Sonoma: 23J631 (14.8.9) offline, from its Kernel Debug Kit; 23J220 (14.8.3) and 23J319 (14.8.4) the same
 // way (identical tables and AWDL code; IONetworkingFamily identical). 23J520 (14.8.7), 23J620 (14.8.8) and 24G824
@@ -65,6 +67,7 @@ constexpr VerifiedBuild kVerifiedBuilds[] = {
     {"24H230", "xnu-11417.140.69.713.47~2/RELEASE_X86_64"},   // macOS 15.8.2
     {"24H232", "xnu-11417.140.69.713.47~2/RELEASE_X86_64"},   // macOS 15.8.2
     {"24H241", "xnu-11417.140.69.713.47~2/RELEASE_X86_64"},   // macOS 15.8.3
+    {"24H326", "xnu-11417.140.69.714.21~3/RELEASE_X86_64"},   // macOS 15.8.4 (check-my-mac report, then on hardware)
 };
 // Later 15.8.x updates: same kernel train, not checked offline.
 constexpr const char *kExpectedKernelPrefix = "xnu-11417.140.69.71";

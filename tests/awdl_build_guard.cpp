@@ -36,6 +36,10 @@ int main() {
     // 15.8.1 runs 15.8's kernel, 15.8.2 (both builds) 15.8.3's; the 15.7.x builds have their own kernels.
     assert(buildPairVerified(s1, "24H32") && buildPairVerified(s3, "24H230") && buildPairVerified(s3, "24H232"));
     assert(!buildPairVerified(s1, "24H232") && !buildPairVerified(s3, "24H32"));
+    // 15.8.4 (24H326), with its own kernel.
+    const char *s4 = "Darwin Kernel Version 24.6.0: root:xnu-11417.140.69.714.21~3/RELEASE_X86_64";
+    assert(checkBuild(s4, "24H326") == BuildCheck::Verified && buildPairVerified(s4, "24H326"));
+    assert(!buildPairVerified(s3, "24H326") && !buildPairVerified(s4, "24H241"));
     const char *s73 = "root:xnu-11417.140.69.705.2~1/RELEASE_X86_64", *s74 = "root:xnu-11417.140.69.708.3~1/RELEASE_X86_64",
                *s79 = "root:xnu-11417.140.69.711.44~1/RELEASE_X86_64";
     assert(buildPairVerified(s73, "24G419") && buildPairVerified(s74, "24G517") && buildPairVerified(s79, "24G830"));
