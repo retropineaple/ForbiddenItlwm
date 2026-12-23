@@ -1412,7 +1412,17 @@ IOReturn ItlIwx::enable(IONetworkInterface *netif)
     }
     ifp->if_flags |= IFF_UP;
     iwx_activate(&com, DVACT_RESUME);
-    iwx_activate(&com, DVACT_WAKEUP);
+    if (iwx_activate(&com, DVACT_WAKEUP) != 0) {
+        if (!(ifp->if_flags & IFF_RUNNING)) {
+            ifp->if_flags &= ~IFF_UP;
+#ifdef AIRPORT_WCL
+            com.sc_ic.ic_wcl_mac_reconfig = false;
+            if (com.sc_ic.ic_event_handler)
+                com.sc_ic.ic_event_handler(&com.sc_ic, IEEE80211_EVT_DRIVER_STOPPED, NULL);
+#endif
+        }
+        return kIOReturnNotReady;
+    }
     return kIOReturnSuccess;
 }
 
@@ -30908,10 +30918,15 @@ iwx_activate(struct iwx_softc *sc, int act)
             break;
         case DVACT_WAKEUP:
             /* Hardware should be up at this point. */
-            if (iwx_set_hw_ready(sc))
-                { itlFwNoteRestart(12); task_add(systq, &sc->init_task); }
+            if (iwx_set_hw_ready(sc) || iwx_prepare_card_hw(sc) == 0) {
+                itlFwNoteRestart(12);
+                task_add(systq, &sc->init_task);
+            } else {
+                err = ENXIO;
+                XYLog("%s: hardware not ready on wakeup\n", DEVNAME(sc));
+            }
             break;
     }
     
-    return 0;
+    return err;
 }
