@@ -37,6 +37,10 @@ static bool patchDuplicateFilter {};
 // localKeysPages counts the bluetoothd pages that got the patch (BTLEAdvLocalKeys).
 static bool patchLocalKeys {};
 static uint32_t localKeysPages {};
+// Experimental, off by default: -btleadvlemouse skips the Apple-chip check in
+// BT::HIDProfile::getSystemSettingForMove3PPLEMSToLegacyMode() so LE mice honor low-latency settings.
+static bool patchLowLatencyMouse {};
+static uint32_t lowLatencyMousePages {};
 // Experimental, off by default: -btleadvirklist gives the controller the paired devices' IRKs (BTLEAdvIrk.hpp).
 // irkPages counts bluetoothd pages patched with the irkList set (BTLEAdvIrkPatches, 0: this bluetoothd isn't one it
 // knows). The translation state is atomic: written by the command thread, read on the USB workloop.
@@ -97,12 +101,15 @@ static void patched_cs_validate_page(vnode_t vp, memory_object_t pager, memory_o
         for (const auto &patch : BTLEAdv::kPatches)
             if ((!patch.scanningOnly || patchScanning) && (!patch.dupFilter || patchDuplicateFilter) &&
                 (!patch.localKeys || patchLocalKeys) && (!patch.irkList || patchIrkList) &&
+                (!patch.lowLatencyMouse || patchLowLatencyMouse) &&
                 KernelPatcher::findAndReplace(const_cast<void *>(data), PAGE_SIZE, patch.find, patch.size,
                                               patch.replace, patch.size)) {
                 if (patch.localKeys)
                     __atomic_add_fetch(&localKeysPages, 1, __ATOMIC_RELAXED);
                 if (patch.irkList)
                     __atomic_add_fetch(&irkPages, 1, __ATOMIC_RELAXED);
+                if (patch.lowLatencyMouse)
+                    __atomic_add_fetch(&lowLatencyMousePages, 1, __ATOMIC_RELAXED);
             }
     if (!keep)
         return;
@@ -276,6 +283,8 @@ static void publishVerify(thread_call_param_t, thread_call_param_t) {
     noteHook("BTLEAdvVerifyRescueFailures", __atomic_load_n(&verifyRescueFailures, __ATOMIC_RELAXED));
     if (patchLocalKeys)
         noteHook("BTLEAdvLocalKeys", __atomic_load_n(&localKeysPages, __ATOMIC_RELAXED));
+    if (patchLowLatencyMouse)
+        noteHook("BTLEAdvLowLatencyMousePages", __atomic_load_n(&lowLatencyMousePages, __ATOMIC_RELAXED));
     if (patchIrkList) {
         noteHook("BTLEAdvIrkPatches", __atomic_load_n(&irkPages, __ATOMIC_RELAXED));
         noteHook("BTLEAdvIrkLastAddStatus", uint32_t(__atomic_load_n(&irkLastAddStatus, __ATOMIC_RELAXED)));
@@ -1421,6 +1430,7 @@ PluginConfiguration ADDPR(config) {
         patchScanning = !checkKernelArgument("-btlenoscan");
         patchDuplicateFilter = checkKernelArgument("-btleadvnodupfilter");
         patchLocalKeys = checkKernelArgument("-btleadvlocalkeys");
+        patchLowLatencyMouse = checkKernelArgument("-btleadvlemouse");
         patchIrkList = checkKernelArgument("-btleadvirklist");
         patchSwIrk = patchIrkList && checkKernelArgument("-btleadvswirk");
         if (patchSwIrk)
