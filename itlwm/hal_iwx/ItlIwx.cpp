@@ -214,7 +214,7 @@ static char awdlCoexStationTestResult[160];
 static bool awdlPeerAnyAdded()
 {
     for (unsigned i = 0; i < awdlPeerSlotsUsable; ++i)
-        if (ItlAWDL::dataPeerSlot(awdlPeers[i]) && awdlPeers[i].added)
+        if (awdlPeers[i].added)
             return true;
     return false;
 }
@@ -10537,6 +10537,7 @@ struct ItlHybridState {
     bool keyInstalled;
     bool txKeyAttempted;
     bool rxKeyInstalled;
+    uint32_t sendBusyWaits;
     int32_t rxSlot;
     uint8_t rxStaId;
     bool pnInit;
@@ -11084,17 +11085,24 @@ static bool itlHybridInstallKey(ItlIwx *that, struct iwx_softc *sc, const uint8_
     return true;
 }
 
-static bool itlHybridSendProtected(ItlIwx *that, struct iwx_softc *sc,
-                                   const uint8_t *body, size_t bodyLen)
+enum ItlHybridTxOutcome {
+    kItlHybridTxSent = 0,
+    kItlHybridTxBusy = 1,
+    kItlHybridTxFailed = 2,
+};
+
+static ItlHybridTxOutcome itlHybridSendProtected(ItlIwx *that, struct iwx_softc *sc,
+                                                 const uint8_t *body, size_t bodyLen)
 {
     if (!itlHybrid.active || itlHybrid.state != kItlHybridRangingPending)
-        return false;
-    if (!awdlCoexAddrKnown || !awdlCoexAddrApplied || !awdlCoexTxStaAdded ||
-        !awdlCoexAdded || awdlCoexQueue < 0 || awdlCoexQueue >= int(nitems(sc->txq)) ||
-        sc->txq[awdlCoexQueue].queued != 0 || awdlCoexInFlight || !sc->sc_ic.ic_bss)
-        return false;
+        return kItlHybridTxFailed;
+    if (!awdlCoexAddrKnown || !awdlCoexAddrApplied || !awdlCoexTxStaAdded || !awdlCoexAdded ||
+        awdlCoexQueue < 0 || awdlCoexQueue >= int(nitems(sc->txq)) || !sc->sc_ic.ic_bss)
+        return kItlHybridTxBusy;
+    if (sc->txq[awdlCoexQueue].queued != 0 || awdlCoexInFlight)
+        return kItlHybridTxBusy;
     if (!body || !bodyLen || bodyLen + 24 > 128)
-        return false;
+        return kItlHybridTxFailed;
     if (!itlHybrid.pnInit)
         itlHybridInitPnSeed();
     uint8_t frame[128];
@@ -11115,12 +11123,12 @@ static bool itlHybridSendProtected(ItlIwx *that, struct iwx_softc *sc,
     mbuf_t m = nullptr;
     if (mbuf_getpacket(MBUF_DONTWAIT, &m) || !m) {
         itlHybridWipe(frame, sizeof(frame));
-        return false;
+        return kItlHybridTxFailed;
     }
     if (mbuf_maxlen(m) < txLen) {
         mbuf_freem(m);
         itlHybridWipe(frame, sizeof(frame));
-        return false;
+        return kItlHybridTxFailed;
     }
     memcpy(mbuf_data(m), frame, txLen);
     mbuf_setlen(m, txLen);
@@ -11129,7 +11137,7 @@ static bool itlHybridSendProtected(ItlIwx *that, struct iwx_softc *sc,
     struct ieee80211_node *node = ieee80211_ref_node(sc->sc_ic.ic_bss);
     if (!node) {
         mbuf_freem(m);
-        return false;
+        return kItlHybridTxFailed;
     }
     const bool prevSending = awdlCoexSending;
     awdlCoexSending = true;
@@ -11145,9 +11153,9 @@ static bool itlHybridSendProtected(ItlIwx *that, struct iwx_softc *sc,
     if (err) {
         itlHybrid.requestTxValid = false;
         ieee80211_release_node(&sc->sc_ic, node);
-        return false;
+        return kItlHybridTxFailed;
     }
-    return true;
+    return kItlHybridTxSent;
 }
 
 static void itlHybridFail(uint32_t reason)
@@ -11216,6 +11224,28 @@ static void itlHybridNoteRxFrame(struct iwx_softc *sc, const uint8_t *cf, size_t
         break;
     }
     itlHybridWipe(body, sizeof(body));
+}
+
+// The listener on channel 6 only has airtime during the follower's P2P session
+// protection windows. Its sessions are renewed at run boundaries, and the
+// renewal gap can fall in the middle of a Watch response burst (the Watch's
+// RTS for the next frame then gets no CTS). Only start a request while enough
+// of the current protected window remains for the whole burst.
+static constexpr uint64_t kItlHybridAirtimeGuardUS = 80000ULL;
+static constexpr uint32_t kItlHybridMaxSendBusyWaits = 60;
+
+static bool itlHybridAirtimeReady(uint64_t nowUS)
+{
+    if (!awdlSchedSp || awdlSchedSpOff)
+        return true;
+    if (awdlSchedPaused)
+        return false;
+    if (!awdlSchedSpActive || awdlSchedSpAwaitStart || !awdlSchedSpStartUS)
+        return false;
+    uint64_t end = awdlSchedSpStartUS + uint64_t(awdlSchedSpCurDurTU) * 1024ULL;
+    if (awdlSchedSpPlannedEndUS && awdlSchedSpPlannedEndUS < end)
+        end = awdlSchedSpPlannedEndUS;
+    return end > nowUS && end - nowUS >= kItlHybridAirtimeGuardUS;
 }
 
 static void itlHybridDrainRxQueue(struct iwx_softc *sc)
@@ -11325,6 +11355,9 @@ static void itlHybridRangingStep(ItlIwx *that, struct iwx_softc *sc)
     }
     if (action == ItlHybrid::RoundAction::Wait)
         return;
+    const uint64_t sendNowUS = awdlUptimeUS();
+    if (!itlHybridAirtimeReady(sendNowUS))
+        return;
     const uint32_t roundIndex = retry ? itlHybrid.rounds.roundsSent - 1 :
                                         itlHybrid.rounds.roundsSent;
     uint8_t body[ItlHybrid::kMaxRequestLen];
@@ -11333,10 +11366,21 @@ static void itlHybridRangingStep(ItlIwx *that, struct iwx_softc *sc)
         itlHybridFail(kItlHybridReasonRetryExhausted);
         return;
     }
-    if (itlHybridSendProtected(that, sc, body, bodyLen)) {
+    const ItlHybridTxOutcome tx = itlHybridSendProtected(that, sc, body, bodyLen);
+    if (tx == kItlHybridTxSent) {
+        itlHybrid.sendBusyWaits = 0;
         ItlHybrid::noteRequestSent(itlHybrid.rounds, retry);
         itlHybrid.nextTryUS = now + ItlHybrid::kRoundIntervalUS;
         itlHybridPublish();
+    } else if (tx == kItlHybridTxBusy) {
+        // The shared AWDL transmit queue may be temporarily busy with sync or
+        // other AWDL traffic. Wait for it within a bounded window; a busy queue
+        // is not a failed protocol request and must not consume round retries.
+        if (++itlHybrid.sendBusyWaits > kItlHybridMaxSendBusyWaits) {
+            itlHybridFail(kItlHybridReasonRetryExhausted);
+            return;
+        }
+        itlHybrid.nextTryUS = now + 10000ULL;
     } else {
         // A failed submission counts toward the bounded retry budget, including
         // the first request of a round before any request was recorded as sent.
@@ -23996,7 +24040,12 @@ awdlSchedSpTick(struct iwx_softc *sc)
         const bool substituted = awdlSchedSubst.from && awdlSchedSubst.from == want && awdlSchedSubst.to == awdlCoexChannel;
         // RTG share: the listener is on the station's channel because macOS's own RTG plan puts AWDL there, so it
         // follows macOS while macOS's AirDrop channel (its secondary master, 149) stays named.
-        const bool pause = awdlSchedMacChan && want && want != awdlCoexChannel && !substituted && !awdlCoexPhyShared;
+        // During an active hybrid Auto Unlock the listener is deliberately moved to the Watch's channel
+        // (normally 6) while macOS's AirDrop channel stays named elsewhere; keep the plan follower running so
+        // channel-6 protection sessions are still scheduled for the ranging exchange.
+        const bool hybridRanging = itlHybridFeatureEnabled() && itlAutoUnlockRangingActive();
+        const bool pause = awdlSchedMacChan && want && want != awdlCoexChannel && !substituted && !awdlCoexPhyShared &&
+            !hybridRanging;
         if (pause != awdlSchedPaused) {
             awdlSchedPaused = pause;
             if (pause)

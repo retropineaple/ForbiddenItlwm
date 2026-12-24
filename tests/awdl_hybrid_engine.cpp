@@ -133,9 +133,12 @@ int main()
 
     // Timing and median.
     assert(timingConsistent(5000, true, 1000, 6000));
+    assert(timingConsistent(21569, true, 1000, 1000 + 92765));
     assert(!timingConsistent(5000, false, 1000, 6000));
     assert(!timingConsistent(5000, true, 6000, 5000));
     assert(!timingConsistent(0, true, 1000, 2000));
+    assert(!timingConsistent(100000, true, 1000, 2000));
+    assert(timingConsistent(51000, true, 1000, 2000));
     assert(median3(1, 2, 3) == 2 && median3(3, 1, 2) == 2 && median3(-5, -1, -3) == -3);
 
     // Burst state machine: four complete bursts, sequential dialogs/PNs, medians and aggregate RSSI.
@@ -191,8 +194,15 @@ int main()
         assert(t.note(parsed, 2, 6, -50, 20, 105000, true, 90000) == RxIgnored);   // wrong dialog
         auto b1good = response1(6, 5); assert(parse(b1good, 1, &parsed));
         assert(t.note(parsed, 2, 6, -50, 20, 105000, true, 90000) == RxAccepted);
-        auto bad2 = response2(7, 6, 1000); assert(parse(bad2, 2, &parsed));
-        assert(t.note(parsed, 3, 6, -50, 20, 155000, true, 90000) == RxTimingFailed);
+        auto bad2 = response2(7, 6, 60000); assert(parse(bad2, 2, &parsed));
+        assert(t.note(parsed, 3, 6, -50, 20, 155000, true, 150000) == RxTimingFailed);
+        t.reset();
+        assert(parse(b0, 0, &parsed));
+        assert(t.note(parsed, 1, 6, -50, 20, 100000, true, 90000) == RxAccepted);
+        assert(parse(b1good, 1, &parsed));
+        assert(t.note(parsed, 2, 6, -50, 20, 105000, true, 90000) == RxAccepted);
+        auto delayed2 = response2(7, 6, 21569); assert(parse(delayed2, 2, &parsed));
+        assert(t.note(parsed, 3, 6, -50, 20, 200000, true, 90000) == RxBurstComplete);
     }
     // Retry state machine: bounded timeouts and failed submissions.
     {

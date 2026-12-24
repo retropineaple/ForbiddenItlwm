@@ -24,6 +24,7 @@ void init(IOService *owner);
 void stop(IOService *owner);
 void cleanup(IOService *owner);
 bool enabled();
+void noteAssistedDiscovery(bool active);
 
 IOReturn handleEnable(IOService *controller, const void *data);
 IOReturn handleStart(IOService *controller, const void *data);

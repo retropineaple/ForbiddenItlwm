@@ -404,6 +404,7 @@ static IOService *sLockOwner = nullptr;   // the instance that made sLock; only 
 static bool sRequested = false;
 static bool sRangingActive = false;
 static bool sRangingAttempt = false;
+static bool sAssistedDiscoveryActive = false;
 static uint32_t sEnableValue = 0;
 static uint32_t sAuthRole = 0;
 static uint16_t sAuthKeyLen = 0;
@@ -531,6 +532,21 @@ bool enabled()
 #endif
 }
 
+void noteAssistedDiscovery(bool active)
+{
+#if __IO80211_TARGET == __MAC_26_0
+    IOLock *lock = sLock;
+    if (!lock)
+        return;
+    IOLockLock(lock);
+    sAssistedDiscoveryActive = active;
+    IOLockUnlock(lock);
+    publish();
+#else
+    (void)active;
+#endif
+}
+
 } // namespace AutoUnlockRanging
 
 // True while an Auto Unlock/ranging attempt is active.
@@ -538,7 +554,8 @@ bool enabled()
 // the duration of the unlock, not for the whole boot.
 static bool attemptActiveLocked()
 {
-    return AutoUnlockRanging::sEnableValue != 0 || AutoUnlockRanging::sRangingAttempt ||
+    return AutoUnlockRanging::sAssistedDiscoveryActive ||
+        AutoUnlockRanging::sEnableValue != 0 || AutoUnlockRanging::sRangingAttempt ||
         AutoUnlockRanging::sAuthPending ||
         AutoUnlockRanging::sTimerState != AutoUnlockRanging::kTimerNone;
 }
@@ -613,6 +630,7 @@ void init(IOService *owner)
     sHaveAuthPeer = sHaveStartPeer = sPendingKeyFpValid = false;
     sAuthPending = false;
     sRangingAttempt = false;
+    sAssistedDiscoveryActive = false;
     sTimerState = kTimerNone;
     sSessionId = 0;
     sStartChannel = 0;
@@ -677,6 +695,7 @@ void stop(IOService *owner)
         sEmitTimer = nullptr;
         sRangingActive = false;
         sRangingAttempt = false;
+        sAssistedDiscoveryActive = false;
         sEnableValue = 0;
         sStartChannel = 0;
         sAuthRole = 0;
@@ -1010,6 +1029,7 @@ IOReturn handleEnable(IOService *controller, const void *data)
         cancelSessionLocked();
         sRangingActive = false;
         sRangingAttempt = false;
+        sAssistedDiscoveryActive = false;
         sStartChannel = 0;
     }
     if (sPeerSeen)
@@ -1287,8 +1307,11 @@ IOReturn ItlAWDLInterface::setAWDL_PEER_TRAFFIC_REGISTRATION(apple80211_awdl_pee
     // Acknowledged, as before, whatever it says. The peer, the service and start or end are read (AWDLRealTime.hpp);
     // its embedded pointer is neither read nor kept.
     ItlAWDL::TrafficRegistration registration;
-    if (ItlAWDL::parseTrafficRegistration(reinterpret_cast<const uint8_t *>(data), &registration))
+    if (ItlAWDL::parseTrafficRegistration(reinterpret_cast<const uint8_t *>(data), &registration)) {
+        if (registration.assistedDiscovery)
+            AutoUnlockRanging::noteAssistedDiscovery(registration.active);
         itlAWDLTrafficRegistration(registration);
+    }
     return kIOReturnSuccess;
 }
 

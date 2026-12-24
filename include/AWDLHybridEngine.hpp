@@ -195,10 +195,11 @@ inline bool timingConsistent(uint32_t watchElapsedUS, bool requestTxValid,
     if (!watchElapsedUS || !requestTxValid || rxUS < requestTxUS)
         return false;
     const uint64_t hostElapsedUS = rxUS - requestTxUS;
-    const uint64_t diff = hostElapsedUS >= watchElapsedUS
-        ? hostElapsedUS - watchElapsedUS
-        : uint64_t(watchElapsedUS) - hostElapsedUS;
-    return diff <= kTimingToleranceUS;
+    // The host interval also includes driver/firmware TX queuing and RX task
+    // latency, so it is normally longer than the Watch's receive-to-build
+    // elapsed time. Reject only a watch-reported interval that is older than
+    // the request-to-response host interval can account for.
+    return uint64_t(watchElapsedUS) <= hostElapsedUS + kTimingToleranceUS;
 }
 
 inline int32_t median3(int32_t v0, int32_t v1, int32_t v2)
