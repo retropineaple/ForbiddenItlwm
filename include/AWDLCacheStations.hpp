@@ -39,7 +39,7 @@ struct CacheStations {
     // The slot whose station belongs to `mac` (added, or being added), else null.
     static PeerSlot *ownedSlot(PeerSlot *slots, unsigned count, const uint8_t *mac) {
         for (unsigned i = 0; slots && i < count; ++i)
-            if ((slots[i].added || slots[i].adding) && samePeer(slots[i].addr, mac))
+            if (!slots[i].reserved && (slots[i].added || slots[i].adding) && samePeer(slots[i].addr, mac))
                 return &slots[i];
         return nullptr;
     }

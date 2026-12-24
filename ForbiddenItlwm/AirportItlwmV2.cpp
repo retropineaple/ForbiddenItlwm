@@ -14,6 +14,7 @@
 #include <AWDLElection.hpp>
 #include <ItlInfraReport.hpp>
 #include "AutoUnlockRanging.hpp"
+#include "AutoUnlockRangingHooks.hpp"
 
 // Build marker shown as ItlwmAWDLInterfaceBuild; tools/build.py sets it per macOS target.
 #ifndef ITL_FORBIDDEN_BUILD
@@ -323,6 +324,7 @@ static void itlAwStartFire(OSObject *owner, IOTimerEventSource *sender);
 #include <AWDLObservation.hpp>
 #include <sys/_netstat.h>
 #include <crypto/sha1.h>
+#include <crypto/sha2.h>
 #include <net80211/ieee80211_priv.h>
 #include <net80211/ieee80211_var.h>
 
@@ -382,19 +384,19 @@ extern void itlSkywalkSetCompanionInterfaceId(IO80211SkywalkInterface *, UInt32)
 IO80211WorkQueue *_fWorkloop;
 IOCommandGate *_fCommandGate;
 
+// Opt-in experimental Auto Unlock hybrid ranging (issue #85).
+//
+// Enabled only by the explicit -itlawdlfakeranging boot argument on verified
+// builds. The driver runs the protected category-9 Watch request/follow-up
+// exchange, authenticates responses with CCMP-128 using the AUTH key prefix,
+// and gates event-85 delivery on the hardware RX RSSI of authenticated Watch
+// responses. RTT/distance remain synthetic zero; this is not equivalent to
+// native secure ToF ranging.
+// Peer addresses are published only as their last two bytes. Key material is
+// never copied out or logged.
 namespace AutoUnlockRanging {
-struct RssiEntry {
-    uint8_t mac[6];
-    int32_t rssi;
-    uint32_t channel;
-    uint64_t atUS;
-    bool valid;
-};
-
-static constexpr unsigned kRssiTableSize = 16U;
-static constexpr uint64_t kRssiMaxAgeUS = 20000000ULL;   // 20 s
 static constexpr int32_t kDefaultMinRssi = -68;          // ~2.5-3 m indoors
-
+static constexpr uint32_t kHybridPollMax = 300;          // 3 s at 10 ms poll
 static IOLock *sLock = nullptr;
 static IOService *sOwner = nullptr;
 static IOService *sLockOwner = nullptr;   // the instance that made sLock; only it may free it
@@ -407,12 +409,58 @@ static uint8_t sPeerMac[6] = {};
 static bool sPeerSeen = false;
 static int32_t sMinRssi = kDefaultMinRssi;
 static int32_t sLastPeerRssi = 0;
-static RssiEntry sRssiTable[kRssiTableSize] = {};
-static char sLast[128] = "none";
+static char sLast[160] = "none";
 static bool sAwWindowPosted = false;
 static IOTimerEventSource *sEmitTimer = nullptr;
 static uint8_t sPendingPeer[6] = {};
-static uint8_t sPendingEmit = 0;   // 0 none, 1 emit event 84, 2 emit event 85
+static uint32_t sTimerState = 0;   // 0 none, 1 post event 84, 2 poll hybrid result
+static uint8_t sAuthPeer[6] = {};
+static bool sHaveAuthPeer = false;
+static uint8_t sStartPeer[6] = {};
+static bool sHaveStartPeer = false;
+static uint8_t sPendingKeyFp[32] = {};
+static bool sPendingKeyFpValid = false;
+static uint32_t sSessionId = 0;
+static uint8_t sStartChannel = 0;
+static uint32_t sPollCount = 0;
+static bool sAuthPending = false;
+static constexpr unsigned kSeenKeyMax = 256;
+static uint8_t sSeenKeyFp[kSeenKeyMax][32] = {};
+static unsigned sSeenKeyCount = 0;
+
+static void wipe(void *ptr, size_t len)
+{
+    volatile uint8_t *p = static_cast<volatile uint8_t *>(ptr);
+    while (len--)
+        *p++ = 0;
+}
+
+static bool constTimeEqual(const uint8_t *a, const uint8_t *b, size_t n)
+{
+    uint8_t diff = 0;
+    for (size_t i = 0; i < n; ++i)
+        diff |= a[i] ^ b[i];
+    return diff == 0;
+}
+
+static void keyFingerprint(const uint8_t *key, size_t len, uint8_t out[32])
+{
+    static const uint8_t domain[] = "ForbiddenItlwm AutoUnlock ranging key fingerprint v1";
+    SHA2_CTX ctx;
+    SHA256Init(&ctx);
+    SHA256Update(&ctx, domain, sizeof(domain) - 1);
+    SHA256Update(&ctx, key, len);
+    SHA256Final(out, &ctx);
+    wipe(&ctx, sizeof(ctx));
+}
+
+static bool seenKeyContains(const uint8_t fp[32])
+{
+    unsigned found = 0;
+    for (unsigned i = 0; i < sSeenKeyCount; ++i)
+        found |= unsigned(constTimeEqual(fp, sSeenKeyFp[i], 32));
+    return found != 0;
+}
 
 static uint32_t readU32(const void *base, size_t offset)
 {
@@ -476,6 +524,27 @@ bool enabled()
 #endif
 }
 
+} // namespace AutoUnlockRanging
+
+extern "C" uint8_t itlAutoUnlockRangingChannel()
+{
+#if __IO80211_TARGET == __MAC_26_0
+    IOLock *lock = AutoUnlockRanging::sLock;
+    if (!lock)
+        return 0;
+    uint8_t channel = 0;
+    IOLockLock(lock);
+    if (__atomic_load_n(&AutoUnlockRanging::sRequested, __ATOMIC_ACQUIRE))
+        channel = AutoUnlockRanging::sStartChannel ? AutoUnlockRanging::sStartChannel : 6;
+    IOLockUnlock(lock);
+    return channel;
+#else
+    return 0;
+#endif
+}
+
+namespace AutoUnlockRanging {
+
 void init(IOService *owner)
 {
 #if __IO80211_TARGET != __MAC_26_0
@@ -502,10 +571,47 @@ void init(IOService *owner)
     sOwner = owner;
     sMinRssi = int32_t(minRssi);
     sLastPeerRssi = 0;
-    memset(sRssiTable, 0, sizeof(sRssiTable));
+    wipe(sPendingKeyFp, sizeof(sPendingKeyFp));
+    memset(sAuthPeer, 0, sizeof(sAuthPeer));
+    memset(sStartPeer, 0, sizeof(sStartPeer));
+    memset(sPendingPeer, 0, sizeof(sPendingPeer));
+    sHaveAuthPeer = sHaveStartPeer = sPendingKeyFpValid = false;
+    sAuthPending = false;
+    sTimerState = 0;
+    sSessionId = 0;
+    sStartChannel = 0;
     __atomic_store_n(&sRequested, true, __ATOMIC_RELEASE);
     publish();
 #endif
+}
+
+static void cancelSessionLocked()
+{
+    if (sSessionId)
+        itlHybridRangingCancel(sSessionId);
+    sTimerState = 0;
+    sPollCount = 0;
+    sAuthPending = false;
+    wipe(sPendingKeyFp, sizeof(sPendingKeyFp));
+    sPendingKeyFpValid = false;
+    wipe(sAuthPeer, sizeof(sAuthPeer));
+    sHaveAuthPeer = false;
+    wipe(sStartPeer, sizeof(sStartPeer));
+    sHaveStartPeer = false;
+}
+
+static void cancelAuthSessionLocked()
+{
+    // An auth cycle replaces the pending hybrid session, but must not erase
+    // the peer binding of an active START.
+    const bool haveStartPeer = sHaveStartPeer;
+    uint8_t startPeer[6] = {};
+    memcpy(startPeer, sStartPeer, sizeof(startPeer));
+    cancelSessionLocked();
+    if (haveStartPeer) {
+        memcpy(sStartPeer, startPeer, sizeof(sStartPeer));
+        sHaveStartPeer = true;
+    }
 }
 
 void stop(IOService *owner)
@@ -518,18 +624,17 @@ void stop(IOService *owner)
     if (lock) {
         IOLockLock(lock);
         __atomic_store_n(&sRequested, false, __ATOMIC_RELEASE);
-        sPendingEmit = 0;
-        memset(sPendingPeer, 0, sizeof(sPendingPeer));
+        cancelSessionLocked();
         timer = sEmitTimer;
         sEmitTimer = nullptr;
         sRangingActive = false;
         sEnableValue = 0;
+        sStartChannel = 0;
         sAuthRole = 0;
         sAuthKeyLen = 0;
         sPeerSeen = false;
         sLastPeerRssi = 0;
         memset(sPeerMac, 0, sizeof(sPeerMac));
-        memset(sRssiTable, 0, sizeof(sRssiTable));
         sAwWindowPosted = false;
         snprintf(sLast, sizeof(sLast), "none");
         sOwner = nullptr;
@@ -553,40 +658,6 @@ void cleanup(IOService *owner)
     sLockOwner = nullptr;
 }
 
-void notePeerRssi(const uint8_t *mac, int32_t rssi, uint32_t channel)
-{
-    if (!enabled() || !sLock || !mac || rssi >= 0 || rssi < -120)
-        return;
-    const uint64_t now = itlAWDLUptimeUS();
-    IOLockLock(sLock);
-    unsigned slot = 0;
-    bool found = false;
-    uint64_t oldest = UINT64_MAX;
-    for (unsigned i = 0; i < kRssiTableSize; ++i) {
-        if (sRssiTable[i].valid && memcmp(sRssiTable[i].mac, mac, 6) == 0) {
-            slot = i;
-            found = true;
-            break;
-        }
-        if (!sRssiTable[i].valid) {
-            if (oldest != 0) {
-                slot = i;
-                oldest = 0;
-            }
-        } else if (sRssiTable[i].atUS < oldest) {
-            slot = i;
-            oldest = sRssiTable[i].atUS;
-        }
-    }
-    if (!found)
-        memcpy(sRssiTable[slot].mac, mac, 6);
-    sRssiTable[slot].rssi = rssi;
-    sRssiTable[slot].channel = channel;
-    sRssiTable[slot].atUS = now;
-    sRssiTable[slot].valid = true;
-    IOLockUnlock(sLock);
-}
-
 static bool postRangingMessage(IOService *controller, unsigned message, void *payload, unsigned long length)
 {
     auto *owner = OSDynamicCast(AirportItlwm, controller);
@@ -606,87 +677,48 @@ static bool postRangingMessage(IOService *controller, unsigned message, void *pa
     return true;
 }
 
-static size_t buildMeasurement(uint8_t *out, size_t capacity, const uint8_t *peer)
+static size_t buildMeasurement(uint8_t *out, size_t capacity, const uint8_t *peer,
+                               const struct ItlHybridRangingResult *res)
 {
-    if (capacity < 0x1c0)
+    if (capacity < 0x1c0 || !res || res->sampleCount != 4)
         return 0;
     bzero(out, 0x1c0);
     memcpy(out + 0x1a, peer, 6);
     uint16_t flags = 0x0050;
     memcpy(out + 0x1a8, &flags, sizeof(flags));
-    out[0x1b2] = 1;
-    out[0x1b3] = 1;
+    float distance = 0.0f;                    // timing remains synthetic; RSSI is real
+    memcpy(out + 0x1ac, &distance, sizeof(distance));
+    out[0x1b2] = 4;                           // valid sample count
+    out[0x1b3] = 4;                           // sample count
+    for (unsigned i = 0; i < 4; ++i) {
+        uint8_t *s = out + 0x28 + i * 0x30;
+        int16_t rssi = static_cast<int16_t>(res->samples[i].rssi);
+        int16_t snr = static_cast<int16_t>(res->samples[i].snr);
+        int16_t channel = static_cast<int16_t>(res->samples[i].channel);
+        memcpy(s + 0x06, &rssi, sizeof(rssi));       // RSSI
+        memcpy(s + 0x08, &snr, sizeof(snr));         // SNR (0 when unavailable)
+        memcpy(s + 0x1c, &channel, sizeof(channel)); // CHANNEL
+        // Timing/RTT/error fields stay zero: RTT 0 keeps the result contract
+        // satisfied; the authenticated RSSI gate is the decision.
+    }
     return 0x1c0;
 }
 
-static void emitMeasurement(IOService *controller, const uint8_t *peer)
+static bool gateAllows(const struct ItlHybridRangingResult *res, int32_t minRssi)
 {
-    bool allow = false;
-    char suffix[10] = "--";
-    peerSuffix(peer, suffix);
-    const uint64_t now = itlAWDLUptimeUS();
-    IOLock *lock = sLock;
-    if (lock) {
-        IOLockLock(lock);
-        if (sMinRssi <= -120) {
-            allow = true;
-            snprintf(sLast, sizeof(sLast), "emit (gate off) peer %s", suffix);
-        } else {
-            bool matched = false;
-            int32_t matchedRssi = 0;
-            uint32_t matchedCh = 0;
-            bool hasLatest = false;
-            uint64_t latestAt = 0;
-            int32_t latestRssi = 0;
-            uint8_t latestMac[6] = {};
-            for (unsigned i = 0; i < kRssiTableSize; ++i) {
-                const RssiEntry &e = sRssiTable[i];
-                if (!e.valid || now < e.atUS || (now - e.atUS) > kRssiMaxAgeUS)
-                    continue;
-                if (e.atUS >= latestAt) {
-                    latestAt = e.atUS;
-                    latestRssi = e.rssi;
-                    memcpy(latestMac, e.mac, 6);
-                    hasLatest = true;
-                }
-                if (memcmp(e.mac, peer, 6) == 0) {
-                    matched = true;
-                    matchedRssi = e.rssi;
-                    matchedCh = e.channel;
-                }
-            }
-            if (matched) {
-                sLastPeerRssi = matchedRssi;
-                if (matchedRssi >= sMinRssi) {
-                    allow = true;
-                    snprintf(sLast, sizeof(sLast), "emit ok rssi=%d ch=%u >= %d peer %s",
-                             int(matchedRssi), matchedCh, int(sMinRssi), suffix);
-                } else {
-                    snprintf(sLast, sizeof(sLast), "blocked far rssi=%d ch=%u < %d peer %s",
-                             int(matchedRssi), matchedCh, int(sMinRssi), suffix);
-                }
-            } else if (hasLatest) {
-                char latestSuffix[10] = "--";
-                peerSuffix(latestMac, latestSuffix);
-                snprintf(sLast, sizeof(sLast), "blocked no-rssi (min %d) peer %s [latest %s rssi=%d]",
-                         int(sMinRssi), suffix, latestSuffix, int(latestRssi));
-            } else {
-                snprintf(sLast, sizeof(sLast), "blocked no-rssi (min %d) peer %s",
-                         int(sMinRssi), suffix);
-            }
-        }
-        IOLockUnlock(lock);
+    if (!res || res->state != kItlHybridRangingSuccess)
+        return false;
+    if (res->sampleCount != 4 || res->frameCount != 12)
+        return false;
+    if (res->aggregateRssi >= 0)
+        return false;                         // malformed RSSI (dBm must be negative)
+    for (unsigned i = 0; i < 4; ++i) {
+        if (res->samples[i].rssi >= 0)
+            return false;
     }
-    publish();
-    if (!allow)
-        return;
-    uint8_t payload[0x1c0];
-    size_t length = buildMeasurement(payload, sizeof(payload), peer);
-    postRangingMessage(controller, 85, payload, length);
-    // Match AppleBCMWLANCore::handleRangingEvent: NULL payload on event 85
-    // triggers IO80211RangingManagerExt::_rangingCompleted immediately instead
-    // of waiting for the 5-second session timeout.
-    postRangingMessage(controller, 85, nullptr, 0);
+    if (minRssi <= -120)
+        return true;
+    return res->aggregateRssi >= minRssi;
 }
 
 static void emitTimerFired(OSObject *owner, IOTimerEventSource *sender)
@@ -696,29 +728,37 @@ static void emitTimerFired(OSObject *owner, IOTimerEventSource *sender)
     IOLock *lock = sLock;
     if (!lock)
         return;
-    uint8_t state = 0;
+    uint32_t state = 0;
+    uint32_t sessionId = 0;
     uint8_t peer[6] = {};
     IOService *target = nullptr;
     IOTimerEventSource *timer = nullptr;
     IOLockLock(lock);
-    if (sRequested && sOwner && sPendingEmit) {
-        state = sPendingEmit;
-        memcpy(peer, sPendingPeer, 6);
-        if (state == 1) {
-            sPendingEmit = 2;
-            if (sEmitTimer) {
-                timer = sEmitTimer;
-                timer->retain();
-            }
-        } else {
-            sPendingEmit = 0;
+    if (!sRequested || !sOwner || !sTimerState) {
+        IOLockUnlock(lock);
+        return;
+    }
+    state = sTimerState;
+    sessionId = sSessionId;
+    memcpy(peer, sPendingPeer, sizeof(peer));
+    target = sOwner;
+    target->retain();
+    if (state == 1) {
+        sTimerState = 2;
+        sPollCount = 0;
+        if (sEmitTimer) {
+            timer = sEmitTimer;
+            timer->retain();
         }
-        target = sOwner;
-        target->retain();
+    } else if (state == 2) {
+        if (sEmitTimer) {
+            timer = sEmitTimer;
+            timer->retain();
+        }
+        ++sPollCount;
     }
     IOLockUnlock(lock);
-    if (!target)
-        return;
+
     if (state == 1) {
         uint8_t payload[20] = {};
         uint32_t type = 1;
@@ -728,14 +768,100 @@ static void emitTimerFired(OSObject *owner, IOTimerEventSource *sender)
         if (timer) {
             bool rearm = false;
             IOLockLock(lock);
-            rearm = sRequested && sOwner && sPendingEmit == 2;
+            rearm = sRequested && sOwner && sTimerState == 2 && sSessionId == sessionId;
             IOLockUnlock(lock);
             if (rearm)
-                timer->setTimeoutMS(15);
+                timer->setTimeoutMS(10);
             timer->release();
         }
+        target->release();
+        return;
+    }
+
+    struct ItlHybridRangingResult res;
+    memset(&res, 0, sizeof(res));
+    const int got = itlHybridRangingPoll(sessionId, &res);
+    bool rearm = false;
+    if (got == 1 && res.state == kItlHybridRangingSuccess) {
+        int32_t minRssi = kDefaultMinRssi;
+        IOLockLock(lock);
+        minRssi = sMinRssi;
+        IOLockUnlock(lock);
+        const bool allow = gateAllows(&res, minRssi);
+        IOLockLock(lock);
+        const bool stillSame = sRequested && sOwner && sSessionId == sessionId && sTimerState == 2;
+        if (stillSame) {
+            sTimerState = 0;
+            sPollCount = 0;
+            sLastPeerRssi = res.aggregateRssi;
+            if (allow) {
+                snprintf(sLast, sizeof(sLast), "emit ok rssi=%d peer ..:%02x:%02x",
+                         int(res.aggregateRssi), peer[4], peer[5]);
+            } else {
+                snprintf(sLast, sizeof(sLast), "blocked rssi=%d < %d peer ..:%02x:%02x",
+                         int(res.aggregateRssi), int(minRssi), peer[4], peer[5]);
+            }
+            sAuthPending = false;
+            wipe(sPendingKeyFp, sizeof(sPendingKeyFp));
+            sPendingKeyFpValid = false;
+        }
+        IOLockUnlock(lock);
+        if (stillSame && allow) {
+            uint8_t payload[0x1c0];
+            const size_t length = buildMeasurement(payload, sizeof(payload), peer, &res);
+            if (length == 0x1c0) {
+                postRangingMessage(target, 85, payload, length);
+                postRangingMessage(target, 85, nullptr, 0);
+            }
+        }
+        if (stillSame && !allow) {
+            itlHybridRangingCancel(sessionId);
+        }
+        if (stillSame)
+            publish();
+    } else if (got == 1 && res.state != kItlHybridRangingPending) {
+        IOLockLock(lock);
+        const bool stillSame = sRequested && sOwner && sSessionId == sessionId && sTimerState == 2;
+        if (stillSame) {
+            sTimerState = 0;
+            sPollCount = 0;
+            sAuthPending = false;
+            wipe(sPendingKeyFp, sizeof(sPendingKeyFp));
+            sPendingKeyFpValid = false;
+            snprintf(sLast, sizeof(sLast), "blocked exchange error %u peer ..:%02x:%02x",
+                     unsigned(res.reason), peer[4], peer[5]);
+        }
+        IOLockUnlock(lock);
+        if (stillSame) {
+            itlHybridRangingCancel(sessionId);
+            publish();
+        }
     } else {
-        emitMeasurement(target, peer);
+        uint32_t polls = 0;
+        IOLockLock(lock);
+        const bool stillSame = sRequested && sOwner && sSessionId == sessionId && sTimerState == 2;
+        if (stillSame)
+            polls = sPollCount;
+        if (stillSame && polls < kHybridPollMax)
+            rearm = true;
+        else if (stillSame) {
+            sTimerState = 0;
+            sPollCount = 0;
+            sAuthPending = false;
+            wipe(sPendingKeyFp, sizeof(sPendingKeyFp));
+            sPendingKeyFpValid = false;
+            snprintf(sLast, sizeof(sLast), "blocked timeout peer ..:%02x:%02x", peer[4], peer[5]);
+        }
+        IOLockUnlock(lock);
+        if (stillSame && !rearm) {
+            itlHybridRangingCancel(sessionId);
+            publish();
+        }
+    }
+    if (timer) {
+        if (rearm)
+            timer->setTimeoutMS(10);
+        timer->release();
     }
     target->release();
 }
@@ -791,30 +917,16 @@ static bool ensureEmitTimer()
     return installed;
 }
 
-static void scheduleAuthNotifications(const uint8_t *peer)
+static bool armTimer(uint32_t state, int timeoutMS)
 {
     IOLock *lock = sLock;
-    if (!lock)
-        return;
-    IOLockLock(lock);
-    if (!sRequested || !sOwner) {
-        IOLockUnlock(lock);
-        return;
-    }
-    memcpy(sPendingPeer, peer, sizeof(sPendingPeer));
-    sPendingEmit = 1;
-    IOLockUnlock(lock);
-    if (!ensureEmitTimer()) {
-        IOLockLock(lock);
-        if (sPendingEmit == 1 && memcmp(sPendingPeer, peer, sizeof(sPendingPeer)) == 0)
-            sPendingEmit = 0;
-        IOLockUnlock(lock);
-        return;
-    }
+    if (!lock || !ensureEmitTimer())
+        return false;
     IOTimerEventSource *timer = nullptr;
     bool arm = false;
     IOLockLock(lock);
-    if (sRequested && sOwner && sPendingEmit == 1 && memcmp(sPendingPeer, peer, sizeof(sPendingPeer)) == 0) {
+    if (sRequested && sOwner) {
+        sTimerState = state;
         timer = sEmitTimer;
         if (timer)
             timer->retain();
@@ -824,10 +936,11 @@ static void scheduleAuthNotifications(const uint8_t *peer)
     if (timer) {
         if (arm) {
             timer->cancelTimeout();
-            timer->setTimeoutMS(15);
+            timer->setTimeoutMS(timeoutMS);
         }
         timer->release();
     }
+    return arm;
 }
 
 static bool emitAwWindowStart(IOService *controller)
@@ -854,10 +967,9 @@ IOReturn handleEnable(IOService *controller, const void *data)
         }
     } else {
         sAwWindowPosted = false;
-        sPendingEmit = 0;
-        // Disabling also ends a session macOS didn't stop, as AppleBCMWLANCore::setRANGING_ENABLE does. Otherwise
-        // every later start is refused as "already active".
+        cancelSessionLocked();
         sRangingActive = false;
+        sStartChannel = 0;
     }
     if (sPeerSeen)
         peerSuffix(sPeerMac, suffix);
@@ -918,12 +1030,23 @@ IOReturn handleStart(IOService *controller, const void *data)
         return kIOReturnInvalid;
     }
     if (wantActive) {
+        if (sHaveAuthPeer && !constTimeEqual(peer, sAuthPeer, sizeof(peer))) {
+            cancelSessionLocked();
+            snprintf(sLast, sizeof(sLast), "start refused: peer mismatch");
+            IOLockUnlock(sLock);
+            publish();
+            return kIOReturnInvalid;
+        }
+        memcpy(sStartPeer, peer, sizeof(sStartPeer));
+        sHaveStartPeer = true;
+        sStartChannel = channel;
         memcpy(sPeerMac, peer, sizeof(sPeerMac));
         sPeerSeen = true;
         snprintf(sLast, sizeof(sLast), "start chan=%u bw=%u int=%u cnt=%u peer %s",
                  channel, bandwidth, interval, count, suffix);
     } else {
-        sPendingEmit = 0;
+        cancelSessionLocked();
+        sStartChannel = 0;
         snprintf(sLast, sizeof(sLast), "stop");
     }
     sRangingActive = wantActive;
@@ -945,25 +1068,103 @@ IOReturn handleAuthenticate(IOService *controller, const void *data)
     memcpy(peer, static_cast<const uint8_t *>(data) + 0x22, sizeof(peer));
     char suffix[10] = "--";
     peerSuffix(peer, suffix);
+    if (keyLen == 0)
+        return kIOReturnInvalid;
+    if (role == 3 && keyLen < 32)
+        return kIOReturnInvalid;
+    uint8_t key16[16] = {};
+    uint8_t keyFp[32] = {};
+    memcpy(key16, static_cast<const uint8_t *>(data) + 0x30, sizeof(key16));
+    if (role == 3)
+        keyFingerprint(key16, sizeof(key16), keyFp);
+    bool arm = false;
+    bool duplicate = false;
+    bool peerMismatch = false;
+    bool keyReuse = false;
+    bool keyHistoryFull = false;
+    uint32_t sessionId = 0;
+    uint8_t startChannel = 0;
     IOLockLock(sLock);
     sAuthRole = role;
     sAuthKeyLen = keyLen;
-    if (keyLen == 0) {
-        snprintf(sLast, sizeof(sLast), "auth role=%u refused: no key", role);
-        IOLockUnlock(sLock);
-        publish();
-        return kIOReturnInvalid;
+    if (role == 3) {
+        if (sHaveStartPeer && !constTimeEqual(peer, sStartPeer, sizeof(peer))) {
+            peerMismatch = true;
+        } else if (sAuthPending && sPendingKeyFpValid &&
+                   constTimeEqual(keyFp, sPendingKeyFp, sizeof(keyFp)) &&
+                   sHaveAuthPeer && constTimeEqual(peer, sAuthPeer, sizeof(peer))) {
+            duplicate = true;
+        } else if (seenKeyContains(keyFp)) {
+            keyReuse = true;
+            cancelAuthSessionLocked();
+        } else if (sSeenKeyCount >= kSeenKeyMax) {
+            keyHistoryFull = true;
+            cancelAuthSessionLocked();
+        } else {
+            cancelAuthSessionLocked();
+            memcpy(sSeenKeyFp[sSeenKeyCount], keyFp, sizeof(keyFp));
+            ++sSeenKeyCount;
+            memcpy(sPendingKeyFp, keyFp, sizeof(sPendingKeyFp));
+            sPendingKeyFpValid = true;
+            memcpy(sAuthPeer, peer, sizeof(sAuthPeer));
+            sHaveAuthPeer = true;
+            memcpy(sPeerMac, peer, sizeof(sPeerMac));
+            sPeerSeen = true;
+            if (++sSessionId == 0)
+                sSessionId = 1;
+            sessionId = sSessionId;
+            memcpy(sPendingPeer, peer, sizeof(sPendingPeer));
+            startChannel = sStartChannel;
+            sAuthPending = true;
+            arm = true;
+        }
     }
-    memcpy(sPeerMac, peer, sizeof(sPeerMac));
-    sPeerSeen = true;
-    snprintf(sLast, sizeof(sLast), "authRole=%u keyLen=%u peer %s", role, keyLen, suffix);
+    if (role == 3) {
+        if (peerMismatch)
+            snprintf(sLast, sizeof(sLast), "auth refused: peer mismatch");
+        else if (keyReuse)
+            snprintf(sLast, sizeof(sLast), "auth refused: key reused");
+        else if (keyHistoryFull)
+            snprintf(sLast, sizeof(sLast), "auth refused: key history full");
+        else if (duplicate)
+            snprintf(sLast, sizeof(sLast), "auth duplicate keyLen=%u peer %s", unsigned(keyLen), suffix);
+        else
+            snprintf(sLast, sizeof(sLast), "authRole=%u keyLen=%u peer %s", role, unsigned(keyLen), suffix);
+    }
     IOLockUnlock(sLock);
+    if (role == 3) {
+        if (peerMismatch || keyReuse || keyHistoryFull) {
+            wipe(key16, sizeof(key16));
+            wipe(keyFp, sizeof(keyFp));
+            publish();
+            return kIOReturnInvalid;
+        }
+        if (duplicate) {
+            wipe(key16, sizeof(key16));
+            wipe(keyFp, sizeof(keyFp));
+            publish();
+            return kIOReturnSuccess;
+        }
+        if (arm) {
+            itlHybridRangingArm(peer, key16, sessionId, startChannel);
+            if (!armTimer(1, 15)) {
+                itlHybridRangingCancel(sessionId);
+                IOLockLock(sLock);
+                if (sSessionId == sessionId) {
+                    cancelAuthSessionLocked();
+                    snprintf(sLast, sizeof(sLast), "auth refused: timer");
+                }
+                IOLockUnlock(sLock);
+            }
+        }
+    }
+    wipe(key16, sizeof(key16));
+    wipe(keyFp, sizeof(keyFp));
     publish();
-    if (role == 3)
-        scheduleAuthNotifications(peer);
     return kIOReturnSuccess;
 }
 } // namespace AutoUnlockRanging
+
 
 #if defined(ITL_AWDL_NATIVE)
 IOReturn ItlAWDLInterface::getAWDL_SYNC_ENABLED(apple80211_awdl_sync_enabled *data)
@@ -3428,8 +3629,6 @@ IOReturn AirportItlwm::receiveAWDLActionFrame(mbuf_t packet, size_t frameLength,
     interface->retain();
     ++awdlManagementActive;
     const auto *frameBytes = static_cast<const uint8_t *>(mbuf_data(packet));
-    if (frameLength >= 16)
-        AutoUnlockRanging::notePeerRssi(frameBytes + 10, rssi, channel);
     const auto result = interface->receiveManagementFrame(this,
         frameBytes, frameLength, channel, rssi);
     if (result != kIOReturnSuccess)

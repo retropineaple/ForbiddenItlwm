@@ -143,6 +143,8 @@ subprocess.run(["python3", str(root / "tests/btleadv_swirk_locking.py")], check=
 subprocess.run(["python3", str(root / "tests/btleadv_inquiry_hook.py")], check=True)
 # The Apple Watch unlock fallback (#85): when the signal check lets an unlock through, sessions, lifetime.
 subprocess.run(["python3", str(root / "tests/auto_unlock_ranging.py")], check=True)
+# Hybrid Auto Unlock response parser layouts, bounds and timing fields.
+subprocess.run(["python3", str(root / "tests/auto_unlock_hybrid_parser.py")], check=True)
 
 # The MLD firmware API (Meteor Lake): wire layouts, PNVM, and the AWDL translation against a model firmware.
 subprocess.run(["bash", str(root / "scripts/test_meteorlake.sh")], check=True)
