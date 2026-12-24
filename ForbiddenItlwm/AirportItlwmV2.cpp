@@ -15,6 +15,7 @@
 #include <ItlInfraReport.hpp>
 #include "AutoUnlockRanging.hpp"
 #include "AutoUnlockRangingHooks.hpp"
+#include <AWDLHybridEngine.hpp>
 
 // Build marker shown as ItlwmAWDLInterfaceBuild; tools/build.py sets it per macOS target.
 #ifndef ITL_FORBIDDEN_BUILD
@@ -402,6 +403,7 @@ static IOService *sOwner = nullptr;
 static IOService *sLockOwner = nullptr;   // the instance that made sLock; only it may free it
 static bool sRequested = false;
 static bool sRangingActive = false;
+static bool sRangingAttempt = false;
 static uint32_t sEnableValue = 0;
 static uint32_t sAuthRole = 0;
 static uint16_t sAuthKeyLen = 0;
@@ -413,7 +415,12 @@ static char sLast[160] = "none";
 static bool sAwWindowPosted = false;
 static IOTimerEventSource *sEmitTimer = nullptr;
 static uint8_t sPendingPeer[6] = {};
-static uint32_t sTimerState = 0;   // 0 none, 1 post event 84, 2 poll hybrid result
+enum {
+    kTimerNone = 0,
+    kTimerPost84 = 1,
+    kTimerPoll = 2,
+};
+static uint32_t sTimerState = kTimerNone;
 static uint8_t sAuthPeer[6] = {};
 static bool sHaveAuthPeer = false;
 static uint8_t sStartPeer[6] = {};
@@ -529,6 +536,13 @@ bool enabled()
 // True while an Auto Unlock/ranging attempt is active.
 // Used by the Intel driver only to move the AWDL listener to channel 6 for
 // the duration of the unlock, not for the whole boot.
+static bool attemptActiveLocked()
+{
+    return AutoUnlockRanging::sEnableValue != 0 || AutoUnlockRanging::sRangingAttempt ||
+        AutoUnlockRanging::sAuthPending ||
+        AutoUnlockRanging::sTimerState != AutoUnlockRanging::kTimerNone;
+}
+
 extern "C" bool itlAutoUnlockRangingActive()
 {
 #if __IO80211_TARGET == __MAC_26_0
@@ -538,8 +552,7 @@ extern "C" bool itlAutoUnlockRangingActive()
     bool active = false;
     IOLockLock(lock);
     active = __atomic_load_n(&AutoUnlockRanging::sRequested, __ATOMIC_ACQUIRE) &&
-        (AutoUnlockRanging::sRangingActive || AutoUnlockRanging::sAuthPending ||
-         AutoUnlockRanging::sTimerState != 0);
+        attemptActiveLocked();
     IOLockUnlock(lock);
     return active;
 #else
@@ -555,10 +568,9 @@ extern "C" uint8_t itlAutoUnlockRangingChannel()
         return 0;
     uint8_t channel = 0;
     IOLockLock(lock);
-    if (__atomic_load_n(&AutoUnlockRanging::sRequested, __ATOMIC_ACQUIRE) &&
-        (AutoUnlockRanging::sRangingActive || AutoUnlockRanging::sAuthPending ||
-         AutoUnlockRanging::sTimerState != 0))
-        channel = AutoUnlockRanging::sStartChannel ? AutoUnlockRanging::sStartChannel : 6;
+    if (__atomic_load_n(&AutoUnlockRanging::sRequested, __ATOMIC_ACQUIRE) && attemptActiveLocked())
+        channel = AutoUnlockRanging::sStartChannel ? AutoUnlockRanging::sStartChannel :
+                                                    ItlHybrid::kDefaultChannel;
     IOLockUnlock(lock);
     return channel;
 #else
@@ -600,7 +612,8 @@ void init(IOService *owner)
     memset(sPendingPeer, 0, sizeof(sPendingPeer));
     sHaveAuthPeer = sHaveStartPeer = sPendingKeyFpValid = false;
     sAuthPending = false;
-    sTimerState = 0;
+    sRangingAttempt = false;
+    sTimerState = kTimerNone;
     sSessionId = 0;
     sStartChannel = 0;
     __atomic_store_n(&sRequested, true, __ATOMIC_RELEASE);
@@ -612,9 +625,10 @@ static void cancelSessionLocked()
 {
     if (sSessionId)
         itlHybridRangingCancel(sSessionId);
-    sTimerState = 0;
+    sTimerState = kTimerNone;
     sPollCount = 0;
     sAuthPending = false;
+    sRangingAttempt = false;
     wipe(sPendingKeyFp, sizeof(sPendingKeyFp));
     sPendingKeyFpValid = false;
     wipe(sAuthPeer, sizeof(sAuthPeer));
@@ -637,6 +651,17 @@ static void cancelAuthSessionLocked()
     }
 }
 
+static void finishAttemptLocked()
+{
+    sTimerState = kTimerNone;
+    sPollCount = 0;
+    sAuthPending = false;
+    sRangingAttempt = false;
+    sEnableValue = 0;
+    wipe(sPendingKeyFp, sizeof(sPendingKeyFp));
+    sPendingKeyFpValid = false;
+}
+
 void stop(IOService *owner)
 {
     // IOKit can make and free a second instance while matching; that one must not end this one's session.
@@ -651,6 +676,7 @@ void stop(IOService *owner)
         timer = sEmitTimer;
         sEmitTimer = nullptr;
         sRangingActive = false;
+        sRangingAttempt = false;
         sEnableValue = 0;
         sStartChannel = 0;
         sAuthRole = 0;
@@ -757,7 +783,7 @@ static void emitTimerFired(OSObject *owner, IOTimerEventSource *sender)
     IOService *target = nullptr;
     IOTimerEventSource *timer = nullptr;
     IOLockLock(lock);
-    if (!sRequested || !sOwner || !sTimerState) {
+    if (!sRequested || !sOwner || sTimerState == kTimerNone) {
         IOLockUnlock(lock);
         return;
     }
@@ -766,8 +792,8 @@ static void emitTimerFired(OSObject *owner, IOTimerEventSource *sender)
     memcpy(peer, sPendingPeer, sizeof(peer));
     target = sOwner;
     target->retain();
-    if (state == 1) {
-        sTimerState = 2;
+    if (state == kTimerPost84) {
+        sTimerState = kTimerPoll;
         sPollCount = 0;
         if (sEmitTimer) {
             timer = sEmitTimer;
@@ -791,7 +817,7 @@ static void emitTimerFired(OSObject *owner, IOTimerEventSource *sender)
         if (timer) {
             bool rearm = false;
             IOLockLock(lock);
-            rearm = sRequested && sOwner && sTimerState == 2 && sSessionId == sessionId;
+            rearm = sRequested && sOwner && sTimerState == kTimerPoll && sSessionId == sessionId;
             IOLockUnlock(lock);
             if (rearm)
                 timer->setTimeoutMS(10);
@@ -812,10 +838,10 @@ static void emitTimerFired(OSObject *owner, IOTimerEventSource *sender)
         IOLockUnlock(lock);
         const bool allow = gateAllows(&res, minRssi);
         IOLockLock(lock);
-        const bool stillSame = sRequested && sOwner && sSessionId == sessionId && sTimerState == 2;
+        const bool stillSame = sRequested && sOwner && sSessionId == sessionId &&
+            sTimerState == kTimerPoll;
         if (stillSame) {
-            sTimerState = 0;
-            sPollCount = 0;
+            finishAttemptLocked();
             sLastPeerRssi = res.aggregateRssi;
             if (allow) {
                 snprintf(sLast, sizeof(sLast), "emit ok rssi=%d peer ..:%02x:%02x",
@@ -824,9 +850,6 @@ static void emitTimerFired(OSObject *owner, IOTimerEventSource *sender)
                 snprintf(sLast, sizeof(sLast), "blocked rssi=%d < %d peer ..:%02x:%02x",
                          int(res.aggregateRssi), int(minRssi), peer[4], peer[5]);
             }
-            sAuthPending = false;
-            wipe(sPendingKeyFp, sizeof(sPendingKeyFp));
-            sPendingKeyFpValid = false;
         }
         IOLockUnlock(lock);
         if (stillSame && allow) {
@@ -844,13 +867,10 @@ static void emitTimerFired(OSObject *owner, IOTimerEventSource *sender)
             publish();
     } else if (got == 1 && res.state != kItlHybridRangingPending) {
         IOLockLock(lock);
-        const bool stillSame = sRequested && sOwner && sSessionId == sessionId && sTimerState == 2;
+        const bool stillSame = sRequested && sOwner && sSessionId == sessionId &&
+            sTimerState == kTimerPoll;
         if (stillSame) {
-            sTimerState = 0;
-            sPollCount = 0;
-            sAuthPending = false;
-            wipe(sPendingKeyFp, sizeof(sPendingKeyFp));
-            sPendingKeyFpValid = false;
+            finishAttemptLocked();
             snprintf(sLast, sizeof(sLast), "blocked exchange error %u peer ..:%02x:%02x",
                      unsigned(res.reason), peer[4], peer[5]);
         }
@@ -862,17 +882,14 @@ static void emitTimerFired(OSObject *owner, IOTimerEventSource *sender)
     } else {
         uint32_t polls = 0;
         IOLockLock(lock);
-        const bool stillSame = sRequested && sOwner && sSessionId == sessionId && sTimerState == 2;
+        const bool stillSame = sRequested && sOwner && sSessionId == sessionId &&
+            sTimerState == kTimerPoll;
         if (stillSame)
             polls = sPollCount;
         if (stillSame && polls < kHybridPollMax)
             rearm = true;
         else if (stillSame) {
-            sTimerState = 0;
-            sPollCount = 0;
-            sAuthPending = false;
-            wipe(sPendingKeyFp, sizeof(sPendingKeyFp));
-            sPendingKeyFpValid = false;
+            finishAttemptLocked();
             snprintf(sLast, sizeof(sLast), "blocked timeout peer ..:%02x:%02x", peer[4], peer[5]);
         }
         IOLockUnlock(lock);
@@ -992,6 +1009,7 @@ IOReturn handleEnable(IOService *controller, const void *data)
         sAwWindowPosted = false;
         cancelSessionLocked();
         sRangingActive = false;
+        sRangingAttempt = false;
         sStartChannel = 0;
     }
     if (sPeerSeen)
@@ -1069,10 +1087,12 @@ IOReturn handleStart(IOService *controller, const void *data)
                  channel, bandwidth, interval, count, suffix);
     } else {
         cancelSessionLocked();
+        sEnableValue = 0;
         sStartChannel = 0;
         snprintf(sLast, sizeof(sLast), "stop");
     }
     sRangingActive = wantActive;
+    sRangingAttempt = wantActive;
     IOLockUnlock(sLock);
     publish();
     return kIOReturnSuccess;
@@ -1170,7 +1190,7 @@ IOReturn handleAuthenticate(IOService *controller, const void *data)
         }
         if (arm) {
             itlHybridRangingArm(peer, key16, sessionId, startChannel);
-            if (!armTimer(1, 15)) {
+            if (!armTimer(kTimerPost84, 15)) {
                 itlHybridRangingCancel(sessionId);
                 IOLockLock(sLock);
                 if (sSessionId == sessionId) {

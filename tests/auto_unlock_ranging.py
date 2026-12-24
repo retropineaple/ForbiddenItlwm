@@ -17,6 +17,7 @@ end = source.index("} // namespace AutoUnlockRanging", second) + len("} // names
 body = source[start:end] + "\n"
 
 program = r'''
+#include <AWDLHybridEngine.hpp>
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
@@ -218,9 +219,10 @@ int main() {
       verified = false;
       assert(!enabled() && authenticate(&d, 1) == kIOReturnUnsupported);
       verified = true;
-      assert(enable(&d, 1) == kIOReturnSuccess && !itlAutoUnlockRangingActive());
+      assert(enable(&d, 1) == kIOReturnSuccess && itlAutoUnlockRangingActive() &&
+             itlAutoUnlockRangingChannel() == 6);
       assert(enable(&d, 0) == kIOReturnSuccess && !itlAutoUnlockRangingActive());
-      assert(enable(&d, 1) == kIOReturnSuccess);
+      assert(enable(&d, 1) == kIOReturnSuccess && itlAutoUnlockRangingActive());
       assert(session(&d, 1) == kIOReturnSuccess && itlAutoUnlockRangingActive() &&
              itlAutoUnlockRangingChannel() == 6 && session(&d, 1) == kIOReturnBadArgument);
       // Validation before arming.
@@ -237,6 +239,7 @@ int main() {
       makeResult(-60);
       run();
       assert(unlocked());
+      assert(!itlAutoUnlockRangingActive());
       auto &measurement = posted[posted.size() - 2];
       assert(measurement.data.size() == 0x1c0);
       assert(memcmp(measurement.data.data() + 0x1a, watch, 6) == 0);
@@ -308,6 +311,7 @@ int main() {
 with tempfile.TemporaryDirectory(prefix="forbidden-ranging-") as directory:
     src, out = Path(directory) / "test.cpp", Path(directory) / "test"
     src.write_text(program)
-    subprocess.run(["xcrun", "clang++", "-std=c++14", "-Wno-unused-function", "-fsanitize=address,undefined",
+    subprocess.run(["xcrun", "clang++", "-std=c++14", "-Wno-unused-function",
+                    "-I" + str(root / "include"), "-fsanitize=address,undefined",
                     str(src), "-o", str(out)], check=True)
     subprocess.run([str(out)], check=True, env={"ASAN_OPTIONS": "detect_leaks=0"})
