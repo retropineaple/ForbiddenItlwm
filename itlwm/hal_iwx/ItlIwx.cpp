@@ -23452,7 +23452,8 @@ awdlCoexPickOwn(struct iwx_softc *sc, uint8_t *width)
     // 2.4-heavy plan is the signal; the over-the-air peer sequence cannot be used here, because a listener
     // that is not yet on the peer's band never hears it. Mirrors the -itlawdlsameband early return above:
     // 20 MHz, set directly (tryChannel/awdlCoexWidthFor are 5 GHz width logic and reject 2.4 GHz).
-    {
+    // This picker rule is only for the opt-in hybrid ranging feature.
+    if (itlHybridFeatureEnabled()) {
         uint8_t plan[16];
         const uint32_t before = itlAWDLPlanVersion;
         __atomic_thread_fence(__ATOMIC_SEQ_CST);
