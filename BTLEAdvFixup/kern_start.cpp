@@ -23,6 +23,7 @@
 #include "BTLEAdvIrk.hpp"
 #include "BTLEAdvSwIrk.hpp"
 #include "BTLEAdvInquiry.hpp"
+#include "BTLEAdvClock.hpp"
 
 // Patches bluetoothd's pages as they're validated, the same way BlueToolFixup does.
 // Lilu's onProcLoad route was tried first and didn't apply to this process.
@@ -162,6 +163,12 @@ static uint32_t eventPipes {};
 // A Bluetooth search that is still running when bluetoothd connects (BTLEAdvInquiry.hpp). Under lengthLock.
 static BTLEAdv::InquiryState inquiryState {};
 static uint32_t inquiryHolds {}, inquiryCancels {}, inquiryTimeouts {};
+// Off by default: -btleadvclock gives bluetoothd the controller's clock for AirPods audio (BTLEAdvClock.hpp).
+// BTLEAdvClockReads and BTLEAdvClockFixes count the answers seen and changed, BTLEAdvClockStatus and
+// BTLEAdvClockHandle show what the controller itself answered last. The queue is under lengthLock.
+static bool patchClock {};
+static BTLEAdv::ReadClockQueue clockQueue {};
+static uint32_t clockFailures {}, clockReadsSeen {}, clockFixesSeen {}, clockStatusSeen = UINT32_MAX, clockHandleSeen = UINT32_MAX;
 
 static IOReturn patched_device_request(void *that, IOService *provider, StandardUSB::DeviceRequest &request, void *data,
                                        IOMemoryDescriptor *descriptor, unsigned int &length,
@@ -831,6 +838,7 @@ static IOReturn patched_device_request(void *that, IOService *provider, Standard
                 lengthState.expired = expired;
                 lengthState.aborts = aborts;
                 inquiryState = BTLEAdv::InquiryState{};
+                clockQueue.count = 0;
                 BTLEAdv::clearIrkMarkers(irkQueue);
                 irkMarkerSinceNs = 0;
                 if (patchSwIrk) {
@@ -911,9 +919,17 @@ static IOReturn patched_device_request(void *that, IOService *provider, Standard
     } else if (lengthLock && forwardOp == BTLEAdv::kOpReset) {
         IOSimpleLockLock(lengthLock);
         inquiryState = BTLEAdv::InquiryState{};
+        clockQueue.count = 0;
         IOSimpleLockUnlock(lengthLock);
     } else if (lengthLock && forwardOp == BTLEAdv::kOpCreateConnection) {
         endInquiryBeforeConnect(that, provider, request, timeout);
+    }
+    bool clockNoted = false;
+    if (patchClock && lengthLock && forwardOp == BTLEAdv::kOpReadClock) {
+        const uint64_t now = nowNanoseconds();
+        IOSimpleLockLock(lengthLock);
+        clockNoted = BTLEAdv::noteReadClock(clockQueue, hci, hciLength, now);
+        IOSimpleLockUnlock(lengthLock);
     }
     const IOReturn result = FunctionCast(patched_device_request, orig_device_request)(that, provider, request, data, descriptor, length, completion, timeout);
     if (falTheirs && result != kIOReturnSuccess) {
@@ -924,6 +940,11 @@ static IOReturn patched_device_request(void *that, IOService *provider, Standard
     if (inquiryCommand && result != kIOReturnSuccess) {
         IOSimpleLockLock(lengthLock);
         BTLEAdv::onInquiryCommandFailed(inquiryState, forwardOp);
+        IOSimpleLockUnlock(lengthLock);
+    }
+    if (clockNoted && result != kIOReturnSuccess) {
+        IOSimpleLockLock(lengthLock);
+        BTLEAdv::forgetReadClock(clockQueue);
         IOSimpleLockUnlock(lengthLock);
     }
     if (advLogOn && hciLength >= 3) {
@@ -1048,7 +1069,7 @@ static void rewriteCompletion(void *owner, void *parameter, IOReturn status, uin
     }
     if (!look && status == kIOReturnSuccess && lengthLock) {
         IOSimpleLockLock(lengthLock);
-        look = BTLEAdv::inquiryActive(inquiryState);
+        look = BTLEAdv::inquiryActive(inquiryState) || BTLEAdv::readClockWaits(clockQueue);
         IOSimpleLockUnlock(lengthLock);
     }
     if (!look) {
@@ -1078,6 +1099,31 @@ static void rewriteCompletion(void *owner, void *parameter, IOReturn status, uin
             IOSimpleLockUnlock(lengthLock);
             if (changed && buffer->writeBytes(0, event, size) == size && size == 3)
                 bytesTransferred = 3;
+        }
+    }
+    if (patchClock && held && bytesTransferred >= 6) {
+        // -btleadvclock: the answer to a Read Clock (BTLEAdvClock.hpp). Its size stays the same.
+        uint8_t event[BTLEAdv::kReadClockEventLength] = {};
+        const size_t size = min(size_t(bytesTransferred), sizeof(event));
+        if (buffer->readBytes(0, event, size) == size &&
+            (event[0] == BTLEAdv::kEvtCmdComplete || event[0] == BTLEAdv::kEvtCmdStatus)) {
+            const uint64_t now = nowNanoseconds();
+            IOSimpleLockLock(lengthLock);
+            // A longer event than this one is never a whole Read Clock answer: passed on as 0 bytes, it isn't touched.
+            const BTLEAdv::ReadClockAnswer answer =
+                BTLEAdv::fixReadClock(clockQueue, event, bytesTransferred == size ? size : 0, now);
+            const uint32_t reads = clockQueue.answers, fixes = clockQueue.fixes;
+            const uint32_t clockStatus = clockQueue.lastStatus, clockHandle = clockQueue.lastHandle;
+            IOSimpleLockUnlock(lengthLock);
+            if (answer == BTLEAdv::ReadClockAnswer::Fixed &&
+                buffer->writeBytes(BTLEAdv::kReadClockHandleOffset, event + BTLEAdv::kReadClockHandleOffset, 2) != 2)
+                noteHook("BTLEAdvClockFailures", bumpCounter(clockFailures));
+            if (answer != BTLEAdv::ReadClockAnswer::NotOurs) {
+                noteChanged("BTLEAdvClockReads", reads, clockReadsSeen);
+                noteChanged("BTLEAdvClockFixes", fixes, clockFixesSeen);
+                noteChanged("BTLEAdvClockStatus", clockStatus, clockStatusSeen);
+                noteChanged("BTLEAdvClockHandle", clockHandle, clockHandleSeen);
+            }
         }
     }
     if (held) {
@@ -1423,6 +1469,7 @@ PluginConfiguration ADDPR(config) {
         patchLocalKeys = checkKernelArgument("-btleadvlocalkeys");
         patchIrkList = checkKernelArgument("-btleadvirklist");
         patchSwIrk = patchIrkList && checkKernelArgument("-btleadvswirk");
+        patchClock = checkKernelArgument("-btleadvclock");
         if (patchSwIrk)
             noteHook("BTLEAdvSwIrkEnabled", 1);
         {

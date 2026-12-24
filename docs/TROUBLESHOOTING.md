@@ -142,6 +142,8 @@ macOS stops searching and connects at the same moment, and an Intel controller r
 
 On one AX211 machine, AirPods Pro 3 went silent and disconnected within seconds of starting Apple Music, then reconnected ([#52](https://github.com/retropineaple/ForbiddenItlwm/issues/52)). The fix there was `-btlfxa2dpcheck`, an option of the BlueToolFixup-FixA2DP fork (not of ForbiddenItlwm), which works alongside BTLEAdvFixup.
 
+If `bluetoothd` logs `Failed to read BT clock` when the music starts, try `-btleadvclock` with `-btleadv` instead ([#201](https://github.com/retropineaple/ForbiddenItlwm/issues/201)): it corrects the controller's answer, so `bluetoothd` isn't changed for it.
+
 ## One device works, but an iPhone stays on "Waiting"
 
 Up to 0.7.0-alpha.4 (without `-itlawdlmultipeer`), the driver kept block ack with one Apple device at a time for up to ten minutes of data activity, so another Mac or an iPad nearby could hold it and leave an iPhone waiting (#81). From 0.7.0-beta.1, multi-device block ack (`-itlawdlmultipeer`) is on by default so each device gets its own firmware station and send aggregation ([#103](https://github.com/retropineaple/ForbiddenItlwm/issues/103), confirmed by alikaylan for Mac sending to two devices). If you turned it off with `-itlawdlnomultipeer` or run an older release, check while an iPhone send fails:
