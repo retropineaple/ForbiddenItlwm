@@ -10510,6 +10510,7 @@ enum {
     kItlHybridReasonRestart = 7,
     kItlHybridReasonRxStationLost = 8,
     kItlHybridReasonKeyInstall = 9,
+    kItlHybridReasonQueue = 10,
 };
 
 struct ItlHybridCmd {
@@ -10548,8 +10549,15 @@ struct ItlHybridState {
 
 static bool itlHybridTxSending;
 static bool itlHybridTxProtected;
-static struct ItlHybridCmd itlHybridCmd;
-static volatile uint32_t itlHybridCmdSeq;
+// Commands come from the IO80211 control path (serialized by AutoUnlockRanging's
+// lock) and are consumed by the gated workloop. A small SPSC ring avoids a
+// multi-writer seqlock: the producer writes a slot then releases the tail, and
+// the consumer copies and wipes the head slot before releasing head.
+static constexpr uint32_t kItlHybridCmdQueueLen = 8;
+static struct ItlHybridCmd itlHybridCmdQueue[kItlHybridCmdQueueLen];
+static volatile uint32_t itlHybridCmdHead;
+static volatile uint32_t itlHybridCmdTail;
+static volatile uint32_t itlHybridCmdDropped;
 static struct ItlHybridState itlHybrid;
 static struct ItlHybridRangingResult itlHybridPublished;
 static volatile uint32_t itlHybridPubSeq;
@@ -10675,15 +10683,41 @@ static void itlHybridDrainRxQueue(struct iwx_softc *sc);
 
 static bool itlHybridReadCmd(struct ItlHybridCmd *out)
 {
-    return ItlSeqlock::read(itlHybridCmdSeq, itlHybridCmd, out);
+    if (!out)
+        return false;
+    const uint32_t head = __atomic_load_n(&itlHybridCmdHead, __ATOMIC_RELAXED);
+    const uint32_t tail = __atomic_load_n(&itlHybridCmdTail, __ATOMIC_ACQUIRE);
+    if (head == tail)
+        return false;
+    memcpy(out, &itlHybridCmdQueue[head % kItlHybridCmdQueueLen], sizeof(*out));
+    return true;
 }
 
-static void itlHybridClearCmd(uint32_t sessionId)
+static void itlHybridPopCmd()
 {
-    ItlSeqlock::write(itlHybridCmdSeq, itlHybridCmd, [sessionId](struct ItlHybridCmd &cmd) {
-        if (cmd.sessionId == sessionId)
-            itlHybridWipe(&cmd, sizeof(cmd));
-    });
+    const uint32_t head = __atomic_load_n(&itlHybridCmdHead, __ATOMIC_RELAXED);
+    const uint32_t tail = __atomic_load_n(&itlHybridCmdTail, __ATOMIC_ACQUIRE);
+    if (head == tail)
+        return;
+    struct ItlHybridCmd &slot = itlHybridCmdQueue[head % kItlHybridCmdQueueLen];
+    itlHybridWipe(&slot, sizeof(slot));
+    __atomic_store_n(&itlHybridCmdHead, head + 1U, __ATOMIC_RELEASE);
+}
+
+static bool itlHybridPushCmd(const struct ItlHybridCmd *cmd)
+{
+    if (!cmd || !cmd->sessionId)
+        return false;
+    const uint32_t tail = __atomic_load_n(&itlHybridCmdTail, __ATOMIC_RELAXED);
+    const uint32_t head = __atomic_load_n(&itlHybridCmdHead, __ATOMIC_ACQUIRE);
+    if (tail - head >= kItlHybridCmdQueueLen) {
+        __atomic_store_n(&itlHybridCmdDropped, 1U, __ATOMIC_RELEASE);
+        return false;
+    }
+    struct ItlHybridCmd &slot = itlHybridCmdQueue[tail % kItlHybridCmdQueueLen];
+    slot = *cmd;
+    __atomic_store_n(&itlHybridCmdTail, tail + 1U, __ATOMIC_RELEASE);
+    return true;
 }
 
 static void itlHybridPublish()
@@ -10889,24 +10923,26 @@ extern "C" void itlHybridRangingArm(const uint8_t *peer, const uint8_t *key16, u
 {
     if (!peer || !key16 || !sessionId)
         return;
-    ItlSeqlock::write(itlHybridCmdSeq, itlHybridCmd, [&](struct ItlHybridCmd &cmd) {
-        itlHybridWipe(&cmd, sizeof(cmd));
-        cmd.sessionId = sessionId;
-        memcpy(cmd.peer, peer, sizeof(cmd.peer));
-        memcpy(cmd.key, key16, sizeof(cmd.key));
-        cmd.channel = channel;
-    });
+    struct ItlHybridCmd cmd;
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.sessionId = sessionId;
+    memcpy(cmd.peer, peer, sizeof(cmd.peer));
+    memcpy(cmd.key, key16, sizeof(cmd.key));
+    cmd.channel = channel;
+    (void)itlHybridPushCmd(&cmd);
+    itlHybridWipe(&cmd, sizeof(cmd));
 }
 
 extern "C" void itlHybridRangingCancel(uint32_t sessionId)
 {
     if (!sessionId)
         return;
-    ItlSeqlock::write(itlHybridCmdSeq, itlHybridCmd, [sessionId](struct ItlHybridCmd &cmd) {
-        itlHybridWipe(&cmd, sizeof(cmd));
-        cmd.sessionId = sessionId;
-        cmd.cancel = 1;
-    });
+    struct ItlHybridCmd cmd;
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.sessionId = sessionId;
+    cmd.cancel = 1;
+    (void)itlHybridPushCmd(&cmd);
+    itlHybridWipe(&cmd, sizeof(cmd));
 }
 
 extern "C" int itlHybridRangingPoll(uint32_t sessionId, struct ItlHybridRangingResult *out)
@@ -10934,11 +10970,16 @@ static void itlHybridFailNewForCleanup(uint32_t sessionId)
     itlHybridPublish();
 }
 
-static void itlHybridApplyCommand(ItlIwx *that, struct iwx_softc *sc)
+static bool itlHybridApplyCommand(ItlIwx *that, struct iwx_softc *sc)
 {
     struct ItlHybridCmd cmd;
-    if (!itlHybridReadCmd(&cmd) || !cmd.sessionId)
-        return;
+    if (!itlHybridReadCmd(&cmd))
+        return false;
+    if (!cmd.sessionId) {
+        itlHybridWipe(&cmd, sizeof(cmd));
+        itlHybridPopCmd();
+        return true;
+    }
     if (cmd.cancel) {
         if (itlHybrid.sessionId == cmd.sessionId) {
             if (itlHybrid.active) {
@@ -10951,8 +10992,9 @@ static void itlHybridApplyCommand(ItlIwx *that, struct iwx_softc *sc)
             }
             (void)itlHybridReleaseKey(that, sc);
         }
-        itlHybridClearCmd(cmd.sessionId);
-        return;
+        itlHybridWipe(&cmd, sizeof(cmd));
+        itlHybridPopCmd();
+        return true;
     }
     // A new AUTH session replaces any previous one; drop the old firmware key
     // slot before arming the replacement. If cleanup cannot complete, fail the
@@ -10961,8 +11003,8 @@ static void itlHybridApplyCommand(ItlIwx *that, struct iwx_softc *sc)
         const uint32_t sid = cmd.sessionId;
         itlHybridWipe(&cmd, sizeof(cmd));
         itlHybridFailNewForCleanup(sid);
-        itlHybridClearCmd(sid);
-        return;
+        itlHybridPopCmd();
+        return true;
     }
     itlHybridResetState();
     itlHybrid.sessionId = cmd.sessionId;
@@ -10979,7 +11021,8 @@ static void itlHybridApplyCommand(ItlIwx *that, struct iwx_softc *sc)
     itlHybrid.pnInit = false;
     itlHybridInitPnSeed();
     itlHybridPublish();
-    itlHybridClearCmd(itlHybrid.sessionId);
+    itlHybridPopCmd();
+    return true;
 }
 
 static bool itlHybridRxFrameMatch(const uint8_t *cf, size_t len)
@@ -11275,7 +11318,14 @@ static void itlHybridRangingStep(ItlIwx *that, struct iwx_softc *sc)
             itlHybridPublish();
         }
     }
-    itlHybridApplyCommand(that, sc);
+    if (__atomic_exchange_n(&itlHybridCmdDropped, 0U, __ATOMIC_ACQ_REL)) {
+        if (itlHybrid.active) {
+            itlHybrid.active = false;
+            itlHybridFail(kItlHybridReasonQueue);
+            (void)itlHybridReleaseKey(that, sc);
+        }
+    }
+    while (itlHybridApplyCommand(that, sc)) {}
     itlHybridUpdateRxFilter();
     itlHybridDrainRxQueue(sc);
     if (itlHybrid.active && itlHybrid.state == kItlHybridRangingPending &&
@@ -11399,7 +11449,13 @@ static void itlHybridShutdown(ItlIwx *that, struct iwx_softc *sc)
         (void)itlHybridReleaseKey(that, sc);
     itlHybridWipe(&itlHybridCleanup, sizeof(itlHybridCleanup));
     itlHybridWipe(&itlHybrid, sizeof(itlHybrid));
-    itlHybridWipe(&itlHybridCmd, sizeof(itlHybridCmd));
+    const uint32_t cmdHead = __atomic_load_n(&itlHybridCmdHead, __ATOMIC_RELAXED);
+    const uint32_t cmdTail = __atomic_load_n(&itlHybridCmdTail, __ATOMIC_ACQUIRE);
+    for (uint32_t i = cmdHead; i != cmdTail; ++i)
+        itlHybridWipe(&itlHybridCmdQueue[i % kItlHybridCmdQueueLen],
+                      sizeof(itlHybridCmdQueue[0]));
+    __atomic_store_n(&itlHybridCmdHead, cmdTail, __ATOMIC_RELEASE);
+    __atomic_store_n(&itlHybridCmdDropped, 0U, __ATOMIC_RELEASE);
     itlHybridPublish();
     const uint32_t tail = __atomic_load_n(&itlHybridRxTail, __ATOMIC_ACQUIRE);
     itlHybridWipe(itlHybridRxQueue, sizeof(itlHybridRxQueue));

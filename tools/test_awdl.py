@@ -145,6 +145,8 @@ subprocess.run(["python3", str(root / "tests/btleadv_inquiry_hook.py")], check=T
 subprocess.run(["python3", str(root / "tests/auto_unlock_ranging.py")], check=True)
 # Hybrid Auto Unlock key-install retry and cleanup paths.
 subprocess.run(["python3", str(root / "tests/auto_unlock_hybrid_key_install.py")], check=True)
+# Hybrid Auto Unlock command-ring ordering, wrap and overflow handling.
+subprocess.run(["python3", str(root / "tests/auto_unlock_hybrid_command_queue.py")], check=True)
 
 # The MLD firmware API (Meteor Lake): wire layouts, PNVM, and the AWDL translation against a model firmware.
 subprocess.run(["bash", str(root / "scripts/test_meteorlake.sh")], check=True)

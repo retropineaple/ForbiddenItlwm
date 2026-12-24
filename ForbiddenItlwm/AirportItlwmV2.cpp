@@ -398,6 +398,7 @@ IOCommandGate *_fCommandGate;
 namespace AutoUnlockRanging {
 static constexpr int32_t kDefaultMinRssi = -68;          // ~2.5-3 m indoors
 static constexpr uint32_t kHybridPollMax = 300;          // 3 s at 10 ms poll
+static constexpr uint64_t kAssistedDiscoveryMaxUS = 15000000ULL;   // bound a stuck/torn-down registration
 static IOLock *sLock = nullptr;
 static IOService *sOwner = nullptr;
 static IOService *sLockOwner = nullptr;   // the instance that made sLock; only it may free it
@@ -405,6 +406,7 @@ static bool sRequested = false;
 static bool sRangingActive = false;
 static bool sRangingAttempt = false;
 static bool sAssistedDiscoveryActive = false;
+static uint64_t sAssistedDiscoveryAtUS = 0;
 static uint32_t sEnableValue = 0;
 static uint32_t sAuthRole = 0;
 static uint16_t sAuthKeyLen = 0;
@@ -540,6 +542,7 @@ void noteAssistedDiscovery(bool active)
         return;
     IOLockLock(lock);
     sAssistedDiscoveryActive = active;
+    sAssistedDiscoveryAtUS = active ? itlAWDLUptimeUS() : 0;
     IOLockUnlock(lock);
     publish();
 #else
@@ -552,9 +555,23 @@ void noteAssistedDiscovery(bool active)
 // True while an Auto Unlock/ranging attempt is active.
 // Used by the Intel driver only to move the AWDL listener to channel 6 for
 // the duration of the unlock, not for the whole boot.
+static bool assistedDiscoveryActiveLocked()
+{
+    if (!AutoUnlockRanging::sAssistedDiscoveryActive)
+        return false;
+    const uint64_t now = itlAWDLUptimeUS();
+    const uint64_t at = AutoUnlockRanging::sAssistedDiscoveryAtUS;
+    if (!at || now < at || now - at >= AutoUnlockRanging::kAssistedDiscoveryMaxUS) {
+        AutoUnlockRanging::sAssistedDiscoveryActive = false;
+        AutoUnlockRanging::sAssistedDiscoveryAtUS = 0;
+        return false;
+    }
+    return true;
+}
+
 static bool attemptActiveLocked()
 {
-    return AutoUnlockRanging::sAssistedDiscoveryActive ||
+    return assistedDiscoveryActiveLocked() ||
         AutoUnlockRanging::sEnableValue != 0 || AutoUnlockRanging::sRangingAttempt ||
         AutoUnlockRanging::sAuthPending ||
         AutoUnlockRanging::sTimerState != AutoUnlockRanging::kTimerNone;
@@ -631,6 +648,7 @@ void init(IOService *owner)
     sAuthPending = false;
     sRangingAttempt = false;
     sAssistedDiscoveryActive = false;
+    sAssistedDiscoveryAtUS = 0;
     sTimerState = kTimerNone;
     sSessionId = 0;
     sStartChannel = 0;
@@ -677,6 +695,7 @@ static void finishAttemptLocked()
     sRangingAttempt = false;
     sEnableValue = 0;
     sAssistedDiscoveryActive = false;
+    sAssistedDiscoveryAtUS = 0;
     sStartChannel = 0;
     wipe(sPendingKeyFp, sizeof(sPendingKeyFp));
     sPendingKeyFpValid = false;
@@ -698,6 +717,7 @@ void stop(IOService *owner)
         sRangingActive = false;
         sRangingAttempt = false;
         sAssistedDiscoveryActive = false;
+        sAssistedDiscoveryAtUS = 0;
         sEnableValue = 0;
         sStartChannel = 0;
         sAuthRole = 0;
@@ -870,6 +890,7 @@ static void emitTimerFired(OSObject *owner, IOTimerEventSource *sender)
             } else {
                 snprintf(sLast, sizeof(sLast), "blocked rssi=%d < %d peer ..:%02x:%02x",
                          int(res.aggregateRssi), int(minRssi), peer[4], peer[5]);
+                itlHybridRangingCancel(sessionId);
             }
         }
         IOLockUnlock(lock);
@@ -881,9 +902,6 @@ static void emitTimerFired(OSObject *owner, IOTimerEventSource *sender)
                 postRangingMessage(target, 85, nullptr, 0);
             }
         }
-        if (stillSame && !allow) {
-            itlHybridRangingCancel(sessionId);
-        }
         if (stillSame)
             publish();
     } else if (got == 1 && res.state != kItlHybridRangingPending) {
@@ -894,12 +912,11 @@ static void emitTimerFired(OSObject *owner, IOTimerEventSource *sender)
             finishAttemptLocked();
             snprintf(sLast, sizeof(sLast), "blocked exchange error %u peer ..:%02x:%02x",
                      unsigned(res.reason), peer[4], peer[5]);
+            itlHybridRangingCancel(sessionId);
         }
         IOLockUnlock(lock);
-        if (stillSame) {
-            itlHybridRangingCancel(sessionId);
+        if (stillSame)
             publish();
-        }
     } else {
         uint32_t polls = 0;
         IOLockLock(lock);
@@ -912,12 +929,11 @@ static void emitTimerFired(OSObject *owner, IOTimerEventSource *sender)
         else if (stillSame) {
             finishAttemptLocked();
             snprintf(sLast, sizeof(sLast), "blocked timeout peer ..:%02x:%02x", peer[4], peer[5]);
+            itlHybridRangingCancel(sessionId);
         }
         IOLockUnlock(lock);
-        if (stillSame && !rearm) {
-            itlHybridRangingCancel(sessionId);
+        if (stillSame && !rearm)
             publish();
-        }
     }
     if (timer) {
         if (rearm)
@@ -1032,6 +1048,7 @@ IOReturn handleEnable(IOService *controller, const void *data)
         sRangingActive = false;
         sRangingAttempt = false;
         sAssistedDiscoveryActive = false;
+        sAssistedDiscoveryAtUS = 0;
         sStartChannel = 0;
     }
     if (sPeerSeen)
@@ -1111,6 +1128,7 @@ IOReturn handleStart(IOService *controller, const void *data)
         cancelSessionLocked();
         sEnableValue = 0;
         sAssistedDiscoveryActive = false;
+        sAssistedDiscoveryAtUS = 0;
         sStartChannel = 0;
         snprintf(sLast, sizeof(sLast), "stop");
     }
@@ -1182,6 +1200,7 @@ IOReturn handleAuthenticate(IOService *controller, const void *data)
             memcpy(sPendingPeer, peer, sizeof(sPendingPeer));
             startChannel = sStartChannel;
             sAuthPending = true;
+            itlHybridRangingArm(peer, key16, sessionId, startChannel);
             arm = true;
         }
     }
@@ -1212,9 +1231,7 @@ IOReturn handleAuthenticate(IOService *controller, const void *data)
             return kIOReturnSuccess;
         }
         if (arm) {
-            itlHybridRangingArm(peer, key16, sessionId, startChannel);
             if (!armTimer(kTimerPost84, 15)) {
-                itlHybridRangingCancel(sessionId);
                 IOLockLock(sLock);
                 if (sSessionId == sessionId) {
                     cancelAuthSessionLocked();

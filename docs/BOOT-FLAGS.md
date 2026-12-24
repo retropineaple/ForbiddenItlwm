@@ -135,6 +135,7 @@ From 0.8.0-alpha.2, Tahoe build only, off by default ([#85](https://github.com/r
 
 - `itlrange_min_rssi=<dBm>` sets the weakest signal that still counts, from -120 to -20. The default is -68, roughly the same room. `-120` turns the check off, so the Mac unlocks however far away your Watch is, as long as the two can reach each other; this is unsafe outside a test. The authenticated exchange, frame progression and timing checks still fail closed when the gate is off.
 - It needs `-btleadv`, a macOS build on the [verified list](TESTED-HARDWARE.md#macos-builds) (it stays off with `-itlawdlanybuild` on others), and Auto Unlock set up in System Settings. The AX211 report also used `-btleadvlocalkeys -btleadvirklist`.
+- While the flag is on, one AWDL peer slot is reserved for the temporary ranging station, so one fewer peer slot is available to AirDrop and other AWDL traffic.
 - `ItlwmRanging` and `ItlwmRangingLast` in ioreg show the last signal strength and why an unlock was let through or blocked: `ioreg -l -w0 | grep -E '"ItlwmRanging(Last)?"'`
 
 ## Comparison flags

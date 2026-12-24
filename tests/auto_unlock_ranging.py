@@ -220,13 +220,24 @@ int main() {
       assert(!enabled() && authenticate(&d, 1) == kIOReturnUnsupported);
       verified = true;
       // macOS's wifid-assisted-discovery registration moves the listener before RANGING_ENABLE/START.
+      const uint64_t savedNow = nowUS;
       noteAssistedDiscovery(true);
       assert(itlAutoUnlockRangingActive() && itlAutoUnlockRangingChannel() == 6);
+      nowUS += kAssistedDiscoveryMaxUS - 1;
+      assert(itlAutoUnlockRangingActive() && itlAutoUnlockRangingChannel() == 6);
+      nowUS += 1;
+      assert(!itlAutoUnlockRangingActive() && itlAutoUnlockRangingChannel() == 0);
+      nowUS = savedNow;
+      noteAssistedDiscovery(true);
       noteAssistedDiscovery(false);
       assert(!itlAutoUnlockRangingActive() && itlAutoUnlockRangingChannel() == 0);
       noteAssistedDiscovery(true);
       assert(enable(&d, 1) == kIOReturnSuccess && itlAutoUnlockRangingActive() &&
              itlAutoUnlockRangingChannel() == 6);
+      // The bounded assisted-discovery window expiring does not end an explicit ranging session.
+      nowUS += kAssistedDiscoveryMaxUS;
+      assert(itlAutoUnlockRangingActive() && itlAutoUnlockRangingChannel() == 6);
+      nowUS = savedNow;
       // Disabling ranging ends the assisted-discovery activation too.
       assert(enable(&d, 0) == kIOReturnSuccess && !itlAutoUnlockRangingActive() &&
              itlAutoUnlockRangingChannel() == 0);
