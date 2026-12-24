@@ -9,6 +9,7 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 namespace ItlAWDL {
 
@@ -35,6 +36,7 @@ struct TrafficRegistration {
     uint8_t peer[6];
     uint8_t service;   // 1 + index into kRealTimeServices, 0 for any other service
     bool active;
+    bool assistedDiscovery;   // wifid-assisted-discovery: Auto Unlock attempt bring-up/teardown
 };
 
 // `request` points at the whole request (kTrafficRegistrationLength bytes).
@@ -46,6 +48,7 @@ inline bool parseTrafficRegistration(const uint8_t *request, TrafficRegistration
         out->peer[i] = request[4 + i];
     out->active = request[0xa8] || request[0xa9] || request[0xaa] || request[0xab];
     out->service = 0;
+    out->assistedDiscovery = false;
     uint32_t length = uint32_t(request[0xc]) | uint32_t(request[0xd]) << 8 | uint32_t(request[0xe]) << 16 |
         uint32_t(request[0xf]) << 24;
     if (length > 0x80)
@@ -53,6 +56,10 @@ inline bool parseTrafficRegistration(const uint8_t *request, TrafficRegistration
     const uint8_t *name = request + 0x10;
     while (length && !name[length - 1])   // a length that counts the terminator
         --length;
+    static const char kAssistedDiscovery[] = "wifid-assisted-discovery";
+    if (length == sizeof(kAssistedDiscovery) - 1 &&
+        !memcmp(name, kAssistedDiscovery, sizeof(kAssistedDiscovery) - 1))
+        out->assistedDiscovery = true;
     for (unsigned s = 0; s < kRealTimeServiceCount && !out->service; ++s) {
         if (kRealTimeServices[s].length != length)
             continue;

@@ -22,6 +22,7 @@ struct PeerSlot {
     uint8_t addr[6] = {};
     bool added = false;          // the station exists in the firmware
     bool adding = false;         // its ADD_STA is in flight: addr already names the owner, so the slot isn't free
+    bool reserved = false;       // owned by the hybrid ranging path; data-path allocation must not use it
     bool accepted = false;       // the peer accepted our send agreement
     uint32_t epoch = 0;          // bumped on every add, so work for an older station is recognised
     uint32_t width = 0;          // 80 or 20, the width the station was added with (0 before the first)
@@ -95,6 +96,9 @@ struct PeerSlot {
 
 inline bool samePeer(const uint8_t *a, const uint8_t *b) { return a && b && !memcmp(a, b, 6); }
 
+// Whether a slot belongs to the data path (not reserved for hybrid ranging).
+inline bool dataPeerSlot(const PeerSlot &slot) { return !slot.reserved; }
+
 // Whether a firmware station number is one stationForSlot hands out.
 inline bool isPeerStation(unsigned station) {
     return station == kFirstPeerStation ||
@@ -131,7 +135,7 @@ private:
 // The slot whose station exists for `peer`, among the first `usable`.
 inline PeerSlot *addedSlotFor(PeerSlot *slots, unsigned usable, const uint8_t *peer) {
     for (unsigned i = 0; i < usable; ++i)
-        if (slots[i].added && samePeer(slots[i].addr, peer))
+        if (dataPeerSlot(slots[i]) && slots[i].added && samePeer(slots[i].addr, peer))
             return &slots[i];
     return nullptr;
 }
@@ -139,7 +143,7 @@ inline PeerSlot *addedSlotFor(PeerSlot *slots, unsigned usable, const uint8_t *p
 // The slot whose station exists for `peer` or is being added for it (a DELBA during the ADD_STA wait is kept).
 inline PeerSlot *ownedSlotFor(PeerSlot *slots, unsigned usable, const uint8_t *peer) {
     for (unsigned i = 0; i < usable; ++i)
-        if ((slots[i].added || slots[i].adding) && samePeer(slots[i].addr, peer))
+        if (dataPeerSlot(slots[i]) && (slots[i].added || slots[i].adding) && samePeer(slots[i].addr, peer))
             return &slots[i];
     return nullptr;
 }
@@ -157,12 +161,16 @@ inline PeerSlot *slotForRequest(PeerSlot *slots, unsigned usable, const uint8_t 
         return (slots[0].added || slots[0].adding) && !samePeer(slots[0].addr, peer) ? nullptr : &slots[0];
     for (unsigned i = 0; i < usable; ++i) {
         const PeerSlot &s = slots[i];
+        if (!dataPeerSlot(s))
+            continue;
         if (((s.added || s.adding) && samePeer(s.addr, peer)) ||
             (!s.added && !s.adding && samePeer(s.requests.peer(), peer)))
             return &slots[i];
     }
     for (unsigned i = firstFree < usable ? firstFree : 0; i < usable; ++i) {
         PeerSlot &s = slots[i];
+        if (!dataPeerSlot(s))
+            continue;
         if (!s.added && !s.adding && s.requests.empty() && (i == 0 || s.failedGen != generation))
             return &s;
     }

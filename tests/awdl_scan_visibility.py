@@ -28,9 +28,11 @@ helper = source[hears_start:source.index("\n", source.index("awdlCoexHearsAll()"
 # and its too-short control frames before is_rx_tooshort, with the same rule; AWDL frames are never encrypted.
 mq_start = source.index("iwx_rx_mpdu_mq(struct")
 mq = source[mq_start:source.index("\nvoid ItlIwx::", mq_start)]
-early = mq.index("IEEE80211_FC1_PROTECTED) &&\n        awdlCoexListenerFrame(")
-assert early < mq.index("if (iwx_rx_hwdecrypt(")
-assert "++awdlCoexPromiscEarlyProtected;\n        mbuf_freem(m);\n        return;" in mq[early:mq.index("if (iwx_rx_hwdecrypt(")]
+protected = mq.index("IEEE80211_FC1_PROTECTED) &&")
+early = mq.index("awdlCoexListenerFrame(", protected)
+hwdecrypt = mq.index("iwx_rx_hwdecrypt(", early)
+assert early < hwdecrypt
+assert "++awdlCoexPromiscEarlyProtected;\n        mbuf_freem(m);\n        return;" in mq[early:hwdecrypt]
 station_short = mq.index("} else if (len < sizeof(struct ieee80211_frame)) {")
 short_drop = mq.index("awdlCoexListenerFrame(", station_short)
 assert short_drop < mq.index("ic->ic_stats.is_rx_tooshort++;", station_short)

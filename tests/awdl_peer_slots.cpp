@@ -89,6 +89,19 @@ int main() {
         assert(!addedSlotFor(slots, 3, request(99).peer));
         cases += 16;
     }
+    // The hybrid ranging slot is reserved: normal data-path lookup and allocation must not use it.
+    {
+        PeerSlot slots[kMaxPeerSlots];
+        for (unsigned i = 0; i < kMaxPeerSlots; ++i)
+            slots[i].station = stationForSlot(i);
+        slots[1].reserved = true;
+        add(slots[1], 33);
+        assert(!addedSlotFor(slots, 3, request(33).peer));
+        assert(!ownedSlotFor(slots, 3, request(33).peer));
+        assert(slotForRequest(slots, 3, request(33).peer, 1) == &slots[0]);
+        assert(slotForRequest(slots, 3, request(34).peer, 1) == &slots[0]);
+        cases += 4;
+    }
     // The pending requests' peer.
     {
         PendingAddbaRequests q;

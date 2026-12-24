@@ -1,11 +1,15 @@
 //
 //  AutoUnlockRanging.hpp
-//  Opt-in experimental Auto Unlock ranging with AWDL RSSI proximity gate (issue #85).
+//  Opt-in experimental Auto Unlock hybrid ranging (issue #85).
 //
 //  Enabled explicitly by the -itlawdlfakeranging boot argument on verified
-//  builds. Gates synthetic measurement delivery on recent AWDL Wi-Fi RSSI for
-//  the ranging peer (default threshold -68 dBm, configurable via
-//  itlrange_min_rssi=<dBm>; set itlrange_min_rssi=-120 to bypass the gate).
+//  builds. Performs the protected category-9 Watch exchange, authenticates
+//  responses with CCMP-128 and gates completion on the Watch's hardware RX
+//  RSSI (default -68 dBm, configurable via itlrange_min_rssi=<dBm>;
+//  itlrange_min_rssi=-120 is an explicit unsafe gate-disable choice). Timing
+//  remains synthetic; this is not equivalent to native secure ToF ranging.
+//  Key-reuse/fingerprint history is per boot only; there is no persistent
+//  replay store or platform attestation.
 //
 
 #ifndef AutoUnlockRanging_hpp
@@ -22,7 +26,7 @@ void init(IOService *owner);
 void stop(IOService *owner);
 void cleanup(IOService *owner);
 bool enabled();
-void notePeerRssi(const uint8_t *mac, int32_t rssi, uint32_t channel);
+void noteAssistedDiscovery(bool active);
 
 IOReturn handleEnable(IOService *controller, const void *data);
 IOReturn handleStart(IOService *controller, const void *data);

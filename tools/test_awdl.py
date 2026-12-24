@@ -7,7 +7,7 @@ import tempfile
 
 root = Path(__file__).resolve().parents[1]
 with tempfile.TemporaryDirectory(prefix="forbiddenitlwm-tests-") as directory:
-    for name in ("awdl_requested_configuration", "awdl_protocol", "awdl_frame_builder", "awdl_sync_prefix", "awdl_local_schedule", "awdl_probe_policy", "awdl_data_payload", "awdl_data_frame", "awdl_iwm_beacon", "awdl_iwm_roc", "awdl_iwm_transmit", "awdl_iwm_receive", "awdl_observation", "awdl_regulatory", "awdl_tx_burst", "awdl_peer_schedule", "awdl_peer_sequences", "awdl_peer_slots", "awdl_amsdu", "bss_amsdu", "awdl_channel_mix", "awdl_airtime", "awdl_rx_dup", "awdl_sched_restart", "awdl_slot_diag", "awdl_frame_dump", "awdl_ba_tx_rules", "awdl_listener_width", "awdl_rtg_share", "awdl_real_time", "awdl_timeline", "awdl_chain_rssi", "awdl_peer_rssi_log", "awdl_stall_timeline", "awdl_session_follow", "awdl_exec_plan", "awdl_peer_cache", "awdl_cache_stations", "awdl_dropped_sessions", "awdl_election", "awdl_build_guard", "btleadv_hci", "btleadv_verify", "btleadv_advlog", "btleadv_kcsymbol", "btleadv_irk", "btleadv_swirk", "btleadv_inquiry", "eapol_key_length", "ptk_derive", "wcl_transition", "wcl_sae", "wcl_scan_ssid", "wcl_hidden_ssid", "wcl_scan_diag", "counted_copy", "scan_cursor", "infra_report", "station_tx_stats", "native_scan", "firmware_start"):
+    for name in ("awdl_requested_configuration", "awdl_protocol", "awdl_frame_builder", "awdl_sync_prefix", "awdl_local_schedule", "awdl_probe_policy", "awdl_data_payload", "awdl_data_frame", "awdl_iwm_beacon", "awdl_iwm_roc", "awdl_iwm_transmit", "awdl_iwm_receive", "awdl_observation", "awdl_regulatory", "awdl_tx_burst", "awdl_peer_schedule", "awdl_peer_sequences", "awdl_peer_slots", "awdl_amsdu", "bss_amsdu", "awdl_channel_mix", "awdl_airtime", "awdl_rx_dup", "awdl_sched_restart", "awdl_slot_diag", "awdl_frame_dump", "awdl_ba_tx_rules", "awdl_listener_width", "awdl_rtg_share", "awdl_real_time", "awdl_timeline", "awdl_chain_rssi", "awdl_peer_rssi_log", "awdl_stall_timeline", "awdl_session_follow", "awdl_exec_plan", "awdl_peer_cache", "awdl_cache_stations", "awdl_dropped_sessions", "awdl_election", "awdl_build_guard", "btleadv_hci", "btleadv_verify", "btleadv_advlog", "btleadv_kcsymbol", "btleadv_irk", "btleadv_swirk", "btleadv_inquiry", "eapol_key_length", "ptk_derive", "wcl_transition", "wcl_sae", "wcl_scan_ssid", "wcl_hidden_ssid", "wcl_scan_diag", "counted_copy", "scan_cursor", "infra_report", "station_tx_stats", "native_scan", "firmware_start", "awdl_hybrid_engine"):
         output = Path(directory) / name
         subprocess.run([
             "xcrun", "clang++", "-std=c++14",
@@ -143,6 +143,10 @@ subprocess.run(["python3", str(root / "tests/btleadv_swirk_locking.py")], check=
 subprocess.run(["python3", str(root / "tests/btleadv_inquiry_hook.py")], check=True)
 # The Apple Watch unlock fallback (#85): when the signal check lets an unlock through, sessions, lifetime.
 subprocess.run(["python3", str(root / "tests/auto_unlock_ranging.py")], check=True)
+# Hybrid Auto Unlock key-install retry and cleanup paths.
+subprocess.run(["python3", str(root / "tests/auto_unlock_hybrid_key_install.py")], check=True)
+# Hybrid Auto Unlock command-ring ordering, wrap and overflow handling.
+subprocess.run(["python3", str(root / "tests/auto_unlock_hybrid_command_queue.py")], check=True)
 
 # The MLD firmware API (Meteor Lake): wire layouts, PNVM, and the AWDL translation against a model firmware.
 subprocess.run(["bash", str(root / "scripts/test_meteorlake.sh")], check=True)
