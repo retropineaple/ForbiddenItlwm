@@ -8,6 +8,8 @@
 //  RSSI (default -68 dBm, configurable via itlrange_min_rssi=<dBm>;
 //  itlrange_min_rssi=-120 is an explicit unsafe gate-disable choice). Timing
 //  remains synthetic; this is not equivalent to native secure ToF ranging.
+//  Key-reuse/fingerprint history is per boot only; there is no persistent
+//  replay store or platform attestation.
 //
 
 #ifndef AutoUnlockRanging_hpp

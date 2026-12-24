@@ -219,9 +219,25 @@ int main() {
       verified = false;
       assert(!enabled() && authenticate(&d, 1) == kIOReturnUnsupported);
       verified = true;
+      // macOS's wifid-assisted-discovery registration moves the listener before RANGING_ENABLE/START.
+      noteAssistedDiscovery(true);
+      assert(itlAutoUnlockRangingActive() && itlAutoUnlockRangingChannel() == 6);
+      noteAssistedDiscovery(false);
+      assert(!itlAutoUnlockRangingActive() && itlAutoUnlockRangingChannel() == 0);
+      noteAssistedDiscovery(true);
       assert(enable(&d, 1) == kIOReturnSuccess && itlAutoUnlockRangingActive() &&
              itlAutoUnlockRangingChannel() == 6);
-      assert(enable(&d, 0) == kIOReturnSuccess && !itlAutoUnlockRangingActive());
+      // Disabling ranging ends the assisted-discovery activation too.
+      assert(enable(&d, 0) == kIOReturnSuccess && !itlAutoUnlockRangingActive() &&
+             itlAutoUnlockRangingChannel() == 0);
+      noteAssistedDiscovery(true);
+      assert(session(&d, 1, watch, 149) == kIOReturnSuccess && itlAutoUnlockRangingActive() &&
+             itlAutoUnlockRangingChannel() == 149);
+      noteAssistedDiscovery(false);
+      assert(itlAutoUnlockRangingActive() && itlAutoUnlockRangingChannel() == 149);
+      assert(session(&d, 0) == kIOReturnSuccess && !itlAutoUnlockRangingActive() &&
+             itlAutoUnlockRangingChannel() == 0);
+      assert(enable(&d, 1) == kIOReturnSuccess && itlAutoUnlockRangingActive());
       assert(enable(&d, 1) == kIOReturnSuccess && itlAutoUnlockRangingActive());
       assert(session(&d, 1) == kIOReturnSuccess && itlAutoUnlockRangingActive() &&
              itlAutoUnlockRangingChannel() == 6 && session(&d, 1) == kIOReturnBadArgument);
@@ -235,11 +251,13 @@ int main() {
       assert(session(&d, 1) == kIOReturnSuccess && itlAutoUnlockRangingActive());
       assert(authenticate(&d, 2) == kIOReturnSuccess && armCalls == 1);
       assert(memcmp(armedPeer, watch, 6) == 0 && armedKey[0] == 2 && armedChannel == 6);
+      noteAssistedDiscovery(true);
       assert(itlAutoUnlockRangingActive());
       makeResult(-60);
       run();
       assert(unlocked());
-      assert(!itlAutoUnlockRangingActive());
+      // Finishing the ranging attempt clears both the attempt and assisted-discovery state.
+      assert(!itlAutoUnlockRangingActive() && itlAutoUnlockRangingChannel() == 0);
       auto &measurement = posted[posted.size() - 2];
       assert(measurement.data.size() == 0x1c0);
       assert(memcmp(measurement.data.data() + 0x1a, watch, 6) == 0);

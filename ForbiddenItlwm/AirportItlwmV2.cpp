@@ -676,6 +676,8 @@ static void finishAttemptLocked()
     sAuthPending = false;
     sRangingAttempt = false;
     sEnableValue = 0;
+    sAssistedDiscoveryActive = false;
+    sStartChannel = 0;
     wipe(sPendingKeyFp, sizeof(sPendingKeyFp));
     sPendingKeyFpValid = false;
 }
@@ -818,7 +820,7 @@ static void emitTimerFired(OSObject *owner, IOTimerEventSource *sender)
             timer = sEmitTimer;
             timer->retain();
         }
-    } else if (state == 2) {
+    } else if (state == kTimerPoll) {
         if (sEmitTimer) {
             timer = sEmitTimer;
             timer->retain();
@@ -827,7 +829,7 @@ static void emitTimerFired(OSObject *owner, IOTimerEventSource *sender)
     }
     IOLockUnlock(lock);
 
-    if (state == 1) {
+    if (state == kTimerPost84) {
         uint8_t payload[20] = {};
         uint32_t type = 1;
         memcpy(payload, &type, sizeof(type));
@@ -1108,6 +1110,7 @@ IOReturn handleStart(IOService *controller, const void *data)
     } else {
         cancelSessionLocked();
         sEnableValue = 0;
+        sAssistedDiscoveryActive = false;
         sStartChannel = 0;
         snprintf(sLast, sizeof(sLast), "stop");
     }
