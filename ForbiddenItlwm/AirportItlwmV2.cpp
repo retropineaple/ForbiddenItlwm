@@ -526,6 +526,27 @@ bool enabled()
 
 } // namespace AutoUnlockRanging
 
+// True while an Auto Unlock/ranging attempt is active.
+// Used by the Intel driver only to move the AWDL listener to channel 6 for
+// the duration of the unlock, not for the whole boot.
+extern "C" bool itlAutoUnlockRangingActive()
+{
+#if __IO80211_TARGET == __MAC_26_0
+    IOLock *lock = AutoUnlockRanging::sLock;
+    if (!lock)
+        return false;
+    bool active = false;
+    IOLockLock(lock);
+    active = __atomic_load_n(&AutoUnlockRanging::sRequested, __ATOMIC_ACQUIRE) &&
+        (AutoUnlockRanging::sRangingActive || AutoUnlockRanging::sAuthPending ||
+         AutoUnlockRanging::sTimerState != 0);
+    IOLockUnlock(lock);
+    return active;
+#else
+    return false;
+#endif
+}
+
 extern "C" uint8_t itlAutoUnlockRangingChannel()
 {
 #if __IO80211_TARGET == __MAC_26_0
@@ -534,7 +555,9 @@ extern "C" uint8_t itlAutoUnlockRangingChannel()
         return 0;
     uint8_t channel = 0;
     IOLockLock(lock);
-    if (__atomic_load_n(&AutoUnlockRanging::sRequested, __ATOMIC_ACQUIRE))
+    if (__atomic_load_n(&AutoUnlockRanging::sRequested, __ATOMIC_ACQUIRE) &&
+        (AutoUnlockRanging::sRangingActive || AutoUnlockRanging::sAuthPending ||
+         AutoUnlockRanging::sTimerState != 0))
         channel = AutoUnlockRanging::sStartChannel ? AutoUnlockRanging::sStartChannel : 6;
     IOLockUnlock(lock);
     return channel;

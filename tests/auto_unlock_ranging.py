@@ -209,29 +209,31 @@ static IOReturn enable(IOService *s, uint32_t on) {
 int main() {
     uint8_t zero[0x718] = {};
     { AirportItlwm d; init(&d);
-      assert(!enabled() && !locks);
+      assert(!enabled() && !locks && !itlAutoUnlockRangingActive());
       assert(handleEnable(&d, zero) == kIOReturnUnsupported);
       cleanup(&d); assert(!locks); }
     args["-itlawdlfakeranging"] = 1;
     { AirportItlwm d; init(&d);
-      assert(enabled() && locks == 1);
+      assert(enabled() && locks == 1 && !itlAutoUnlockRangingActive());
       verified = false;
       assert(!enabled() && authenticate(&d, 1) == kIOReturnUnsupported);
       verified = true;
+      assert(enable(&d, 1) == kIOReturnSuccess && !itlAutoUnlockRangingActive());
+      assert(enable(&d, 0) == kIOReturnSuccess && !itlAutoUnlockRangingActive());
       assert(enable(&d, 1) == kIOReturnSuccess);
-      assert(enable(&d, 0) == kIOReturnSuccess);
-      assert(enable(&d, 1) == kIOReturnSuccess);
-      assert(session(&d, 1) == kIOReturnSuccess && itlAutoUnlockRangingChannel() == 6 &&
-             session(&d, 1) == kIOReturnBadArgument);
+      assert(session(&d, 1) == kIOReturnSuccess && itlAutoUnlockRangingActive() &&
+             itlAutoUnlockRangingChannel() == 6 && session(&d, 1) == kIOReturnBadArgument);
       // Validation before arming.
       assert(authenticate(&d, 1, watch, 3, 0) == kIOReturnInvalid);
       assert(authenticate(&d, 1, watch, 3, 31) == kIOReturnInvalid);
       assert(authenticate(&d, 1, other) == kIOReturnInvalid);   // differs from the started peer
       assert(armCalls == 0);
-      assert(session(&d, 0) == kIOReturnSuccess && session(&d, 0) == kIOReturnBadArgument);
-      assert(session(&d, 1) == kIOReturnSuccess);
+      assert(session(&d, 0) == kIOReturnSuccess && !itlAutoUnlockRangingActive() &&
+             session(&d, 0) == kIOReturnBadArgument);
+      assert(session(&d, 1) == kIOReturnSuccess && itlAutoUnlockRangingActive());
       assert(authenticate(&d, 2) == kIOReturnSuccess && armCalls == 1);
       assert(memcmp(armedPeer, watch, 6) == 0 && armedKey[0] == 2 && armedChannel == 6);
+      assert(itlAutoUnlockRangingActive());
       makeResult(-60);
       run();
       assert(unlocked());
@@ -251,21 +253,22 @@ int main() {
       makeResult(-68);
       run();
       assert(unlocked());
-      assert(session(&d, 0) == kIOReturnSuccess);
+      assert(session(&d, 0) == kIOReturnSuccess && !itlAutoUnlockRangingActive());
       assert(authenticate(&d, 5) == kIOReturnSuccess);          // peer bound before start
       assert(session(&d, 1, other) == kIOReturnInvalid);
-      assert(session(&d, 1) == kIOReturnSuccess);
+      assert(session(&d, 1) == kIOReturnSuccess && itlAutoUnlockRangingActive());
       // Disabling ends an open session.
-      assert(enable(&d, 0) == kIOReturnSuccess && enable(&d, 1) == kIOReturnSuccess);
-      assert(session(&d, 1) == kIOReturnSuccess);
-      assert(session(&d, 0) == kIOReturnSuccess);
+      assert(enable(&d, 0) == kIOReturnSuccess && !itlAutoUnlockRangingActive() &&
+             enable(&d, 1) == kIOReturnSuccess);
+      assert(session(&d, 1) == kIOReturnSuccess && itlAutoUnlockRangingActive());
+      assert(session(&d, 0) == kIOReturnSuccess && !itlAutoUnlockRangingActive());
       { AirportItlwm second; init(&second); stop(&second); cleanup(&second); }
       assert(enabled() && locks == 1);
       // A losing probe instance must not stop or free the owner's session.
       assert(authenticate(&d, 6) == kIOReturnSuccess);
       auto pending = timer;
       stop(&d);
-      assert(!pending->attached && !pending->due && !enabled());
+      assert(!pending->attached && !pending->due && !enabled() && !itlAutoUnlockRangingActive());
       posted.clear();
       pending->action(&d, pending);
       assert(posted.empty());

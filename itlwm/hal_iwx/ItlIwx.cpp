@@ -23410,7 +23410,10 @@ itlHybridFeatureEnabled()
 static uint8_t
 itlHybridForceChannel()
 {
-    if (!itlHybridFeatureEnabled())
+    // Force the requested ranging channel only while an unlock/ranging attempt
+    // is active; keeping the listener pinned to a fixed channel would slow
+    // AirDrop down.
+    if (!itlHybridFeatureEnabled() || !itlAutoUnlockRangingActive())
         return 0;
     return itlAutoUnlockRangingChannel();
 }

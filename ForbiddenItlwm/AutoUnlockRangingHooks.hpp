@@ -45,7 +45,9 @@ void itlHybridRangingCancel(uint32_t sessionId);
 // session is not current/armed, -1 on argument error. `out->state` carries
 // pending/success/failed/cancelled.
 int itlHybridRangingPoll(uint32_t sessionId, struct ItlHybridRangingResult *out);
-// Channel requested by a started ranging attempt; 0 when the feature is off.
+// True while an Auto Unlock/ranging attempt is active (enabled or ranging).
+bool itlAutoUnlockRangingActive();
+// Channel requested for the active ranging attempt; 0 when none is active.
 uint8_t itlAutoUnlockRangingChannel();
 
 #ifdef __cplusplus
