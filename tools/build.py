@@ -86,8 +86,9 @@ __attribute__((visibility("hidden"))) int _kext_apple_cc=__APPLE_CC__;
     defined=subprocess.run(['nm','-m',exe],capture_output=True,text=True,check=True).stdout
     own={m.group(1) for m in re.finditer(r'\(__DATA,__const\) (?:non-)?external __ZTV(\d+[A-Za-z_]\w*)$',defined,re.M)}
     undefined=subprocess.run(['nm','-u',exe],capture_output=True,text=True,check=True).stdout.split()
-    missing=[u for u in undefined if any(u.startswith(('__ZN'+c,'__ZNK'+c)) for c in own)]
-    if missing:print('--- undefined methods of this kext\'s own classes:\n'+'\n'.join(missing));raise SystemExit(1)
+    # Apple exports no plain C++ functions we use, so those are this kext's too (0.8.0-alpha.2 on Sonoma and Ventura).
+    missing=[u for u in undefined if re.match(r'__Z\d',u) or any(u.startswith(('__ZN'+c,'__ZNK'+c)) for c in own)]
+    if missing:print('--- undefined functions of this kext\'s own:\n'+'\n'.join(missing));raise SystemExit(1)
     p=plistlib.loads((R/'ForbiddenItlwm/WCL/Info.plist').read_bytes())
     def sub(v):
         if isinstance(v,dict):return {k:sub(x) for k,x in v.items()}

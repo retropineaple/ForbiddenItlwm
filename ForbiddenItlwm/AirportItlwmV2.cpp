@@ -265,6 +265,9 @@ extern bool itlAWDLAwStartIwm(uint8_t *out36, uint64_t *nextInUS);
 extern bool itlAWDLAwEndIwm(uint8_t *out, size_t length);
 static bool (*itlAwStartBuilder)(uint8_t *, uint64_t *) = itlAWDLAwStart;
 static bool (*itlAwEndBuilder)(uint8_t *, size_t) = itlAWDLAwEnd;
+// ItlIwm.cpp builds these only for the Tahoe and Sequoia kexts. Referenced in the others, they stay undefined
+// and the kext never loads.
+#ifdef AIRPORT_VTD
 void itlAWDLBuildersUseIwm(bool use)
 {
     itlAwStartBuilder = use ? itlAWDLAwStartIwm : itlAWDLAwStart;
@@ -277,6 +280,9 @@ static bool itlAWDLIwmActive()
 {
     return itlAwStartBuilder == itlAWDLAwStartIwm;
 }
+#else
+static bool itlAWDLIwmActive() { return false; }
+#endif
 static int itlAwStartState;   // 0 not read yet, 1 off, 2 on
 static IOTimerEventSource *itlAwStartTimer;
 static uint32_t itlAwStartPosted, itlAwStartIdle, itlAwStartWatch;
@@ -4188,7 +4194,7 @@ static void itlAwStartCountRC(IOReturn rc)
     }
 }
 
-#if defined(AIRPORT_WCL) || __IO80211_TARGET == __MAC_13_0
+#ifdef AIRPORT_WCL
 // Only iwm routes the AW events through the controller: its builder runs on the driver's own
 // work loop and the kernel's peer manager only hears the controller-level postMessage (this is
 // what fixes "Did not get AW start event" on 9560). iwx stays on the interface's own postMessage.
@@ -4200,7 +4206,7 @@ static void itlAwStartCountRC(IOReturn rc)
 } while (0)
 #else
 // Sonoma's IO80211FamilyV2 headers expose no IO80211Controller postMessage(interface, ...)
-// overload, so post on the AWDL interface object directly there.
+// overload and Ventura (22H730) doesn't export one, so post on the AWDL interface object directly there.
 #define ITL_AW_POST(self, msg, data, len) do { \
     if ((self)->fAWDLInterface) \
         static_cast<ItlAWDLInterface *>((self)->fAWDLInterface)->postMessage((msg), (data), (len), false); \
