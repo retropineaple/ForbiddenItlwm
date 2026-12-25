@@ -156,6 +156,7 @@ extern bool itlAWDLDefaults();
 #include <AWDLFrameDump.hpp>
 #include <AWDLBaTxRules.hpp>
 #include <AWDLListenerWidth.hpp>
+#include <AWDLOnDemand.hpp>
 #include <AWDLChainRssi.hpp>
 #include <AWDLTxPass.hpp>
 #include <AWDLServiceMerge.hpp>
@@ -7616,6 +7617,11 @@ static bool awdlCoexSetupCurrent(int generation)
     return awdlCoexSetupToken == awdlCoexToken && awdlCoexAdded && !awdlStopping && awdlCoexSetupGen == generation;
 }
 static bool awdlCoexWant = true;
+// -itlawdlondemand, experimental: keep the listener only while macOS has AWDL on. An idle listener on another channel
+// than the station's still makes the firmware time-share the radio, which adds up to 60 ms to Wi-Fi latency.
+static bool awdlCoexOnDemand;
+static ItlAWDL::OnDemand awdlCoexDemand;
+static uint64_t awdlCoexOnDemandTryUS;
 static uint64_t awdlUnassocIdleSinceUS;
 static constexpr uint64_t kAwdlUnassocIdleSettleUS = 500000ULL;
 static constexpr uint64_t kAwdlUnassocDataScanHoldUS = 3000000ULL;
@@ -10550,6 +10556,26 @@ awdlCoexTxTask(void *arg)
         (void)that->awdlCoexListener(sc, true);
     }
 #endif
+    if (awdlCoexOnDemand && running) {
+        const int gen = sc->sc_generation;
+        const uint64_t now = awdlUptimeUS();
+        const bool added = awdlCoexAdded && awdlCoexGeneration == gen;
+        // Without a network (-itlawdlunassoc) there is no station to share the radio with, so it stays.
+        awdlCoexWant = awdlCoexDemand.wanted(itlAWDLSyncOn != 0, now) || ic->ic_state != IEEE80211_S_RUN;
+        if (ic->ic_state == IEEE80211_S_RUN && awdlCoexWant != added && now >= awdlCoexOnDemandTryUS &&
+            awdlCoexStationReadyGen == gen && awdlCoexStationTransitionGen != gen && awdlCoexBrokenGeneration != gen &&
+            awdlCoexAddingGen != gen && awdlCoexRemovingGen != gen && awdlCoexTxSettingUpGen != gen) {
+            awdlCoexOnDemandTryUS = now + 1000000ULL;
+            // As when leaving RUN: the scheduler's session goes before the binding it is on.
+            if (!awdlCoexWant)
+                (void)that->awdlSchedSpCancel(sc);
+            if (gen == sc->sc_generation && awdlCoexStationTransitionGen != gen && !awdlStopping &&
+                !(sc->sc_flags & IWX_FLAG_SHUTDOWN))
+                (void)that->awdlCoexListener(sc, awdlCoexWant);
+            if (awdlSchedSp)
+                awdlSchedSpPublish();   // nothing refreshes ITLAWDLSchedAwdlOff while there is no listener
+        }
+    }
     if (running && !awdlStopping && awdlCoexAdded && awdlCoexGeneration == sc->sc_generation)
         that->awdlCoexRetarget(sc);
     if (awdlSchedSp && awdlSchedSpOff && awdlSchedResumeAtUS && running && !awdlStopping && awdlCoexAdded &&
@@ -10853,6 +10879,9 @@ awdlCoexTxTask(void *arg)
                 nextMS = 1;
             }
         }
+        // Without the listener nothing above is due, and what it was waiting for when it went (a held send) stays set.
+        if (!awdlCoexAdded)
+            nextMS = kAwdlCoexTxPeriodMS;
         timeout_add_msec(&awdlCoexTxTimer, nextMS);
     }
 }
@@ -30567,6 +30596,8 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
             timeout_set(&awdlCoexTimer, awdlCoexCycleTimeout, sc);
             timeout_add_sec(&awdlCoexTimer, awdlCoexCycleSecs);
         }
+        awdlCoexOnDemand = awdlCoexTx && !awdlCoexCycleSecs &&
+            PE_parse_boot_argn("-itlawdlondemand", &dummy, sizeof(dummy));
         uint32_t requestedCoexFilter = 0;
         if (PE_parse_boot_argn("itlawdlcoexfilter", &requestedCoexFilter, sizeof(requestedCoexFilter)) &&
             requestedCoexFilter <= 3)
