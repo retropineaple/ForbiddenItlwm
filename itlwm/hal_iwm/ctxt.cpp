@@ -157,12 +157,15 @@ iwm_get_channel_width(struct ieee80211com *ic, struct ieee80211_channel *c)
 }
 
 static uint8_t
-iwm_get_ctrl_pos(struct ieee80211com *ic, struct ieee80211_channel *c)
+iwm_get_ctrl_pos(struct ieee80211com *ic, struct ieee80211_channel *c, uint8_t width)
 {
-    if (ic->ic_bss == NULL || ic->ic_state < IEEE80211_S_ASSOC || iwm_get_channel_width(ic, c) == IWM_PHY_VHT_CHANNEL_MODE20)
+    if (ic->ic_bss == NULL || c == NULL || width == IWM_PHY_VHT_CHANNEL_MODE20)
         return IWM_PHY_VHT_CTRL_POS_1_BELOW;
     
-    signed int offset = ic->ic_bss->ni_chan->ic_freq - ic->ic_bss->ni_chan->ic_center_freq1;
+    // Use the channel being configured, not ic_bss->ni_chan: during the
+    // standalone AWDL PHY update ic_bss->ni_chan still points at the old
+    // channel until after this command.
+    signed int offset = c->ic_freq - c->ic_center_freq1;
     switch (offset) {
         case -70:
             return IWM_PHY_VHT_CTRL_POS_4_BELOW;
@@ -181,7 +184,7 @@ iwm_get_ctrl_pos(struct ieee80211com *ic, struct ieee80211_channel *c)
         case  70:
             return IWM_PHY_VHT_CTRL_POS_4_ABOVE;
         default:
-            XYLog("Invalid channel definition freq=%d %d\n", ic->ic_bss->ni_chan->ic_freq, offset);
+            XYLog("Invalid channel definition freq=%d %d\n", c->ic_freq, offset);
             /* fall through */
         case 0:
             /*
@@ -204,8 +207,13 @@ iwm_phy_ctxt_cmd_data(struct iwm_softc *sc, struct iwm_phy_context_cmd *cmd,
     cmd->ci.band = IEEE80211_IS_CHAN_2GHZ(chan) ?
         IWM_PHY_BAND_24 : IWM_PHY_BAND_5;
     cmd->ci.channel = ieee80211_chan2ieee(ic, chan);
-    cmd->ci.width = iwm_get_channel_width(ic, chan);
-    cmd->ci.ctrl_pos = iwm_get_ctrl_pos(ic, chan);
+    uint8_t width = iwm_get_channel_width(ic, chan);
+    if (awdlStandaloneEnabled && !iwm_awdl_associated_channel() &&
+        awdlVht80 && awdlMimo2x2 && chan &&
+        ieee80211_chan2ieee(ic, chan) == 149)
+        width = IWM_PHY_VHT_CHANNEL_MODE80;
+    cmd->ci.width = width;
+    cmd->ci.ctrl_pos = iwm_get_ctrl_pos(ic, chan, width);
 
     /* Set rx the chains */
     idle_cnt = chains_static;
@@ -240,8 +248,13 @@ iwm_phy_ctxt_cmd_uhb(struct iwm_softc *sc, struct iwm_phy_ctxt *ctxt,
     cmd.ci.band = IEEE80211_IS_CHAN_2GHZ(chan) ?
     IWM_PHY_BAND_24 : IWM_PHY_BAND_5;
     cmd.ci.channel = htole32(ieee80211_chan2ieee(ic, chan));
-    cmd.ci.width = iwm_get_channel_width(ic, chan);
-    cmd.ci.ctrl_pos = iwm_get_ctrl_pos(ic, chan);
+    uint8_t width = iwm_get_channel_width(ic, chan);
+    if (awdlStandaloneEnabled && !iwm_awdl_associated_channel() &&
+        awdlVht80 && awdlMimo2x2 && chan &&
+        ieee80211_chan2ieee(ic, chan) == 149)
+        width = IWM_PHY_VHT_CHANNEL_MODE80;
+    cmd.ci.width = width;
+    cmd.ci.ctrl_pos = iwm_get_ctrl_pos(ic, chan, width);
     
     idle_cnt = chains_static;
     active_cnt = chains_dynamic;

@@ -139,12 +139,14 @@ extern bool itlAWDLServiceTransmit(IOEthernetController *);
 #endif
 
 namespace {
-// D11: the firmware never builds A-MPDUs on the monitor injection queue (2).
-// Aggregation queues are the DQA data queues 10..25 (FIRST_AGG + TID); use
-// TID 7 / queue 17 so the AP link's own BA sessions (TID 0/1/5/6 -> queues
-// 10/11/15/16) can never collide with the AWDL session.
+// LLuptak PR #729 architecture: AWDL non-aggregated traffic (action/group and
+// the normal monitor path) stays on monitor station queue 17. BA aggregation
+// moves to a dedicated peer station (sta_id 3) and DQA queue 10 / TID 0, the
+// same combination that works on Windows 8086:A370.
 constexpr int kAwdlBaTid = 7;
-constexpr int kIwmAwdlTxQueue = IWM_FIRST_AGG_TX_QUEUE + kAwdlBaTid;
+constexpr int kIwmAwdlTxQueue = IWM_FIRST_AGG_TX_QUEUE + 6;
+constexpr int kIwmAwdlAggQueue = IWM_FIRST_AGG_TX_QUEUE + kAwdlBaTid;
+constexpr int kIwmAwdlPeerStaId = 3;
 // D8: 64 was starving A-MPDU formation - the firmware sends each frame as soon
 // as it arrives, so 8 frames/2 ms never left more than one or two MPDUs queued
 // for one aggregate. 192 keeps a real backlog in the ring (ring is 256) so the
@@ -1247,22 +1249,23 @@ iwm_rx_tx_ba_notif(struct iwm_softc *sc, struct iwm_rx_packet *pkt, struct iwm_r
                  le64_to_cpu(ba_notif->bitmap), le16_to_cpu(ba_notif->scd_flow), le16_to_cpu(ba_notif->scd_ssn),
                  ba_notif->txed, ba_notif->txed_2_done));
     
-    if (ic->ic_state != IEEE80211_S_RUN)
-        return;
-    
     if (iwm_rx_packet_payload_len(pkt) < sizeof(*ba_notif))
         return;
-    
-    #if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
-    // D11: the AWDL aggregate queue belongs to the monitor station; its BA
-    // notifications reclaim the AWDL ring and must not reach the AP station's
-    // TID state below.
-    if (awdlBaEnabled && ba_notif->sta_id == IWM_MONITOR_STA_ID &&
-        le16toh(ba_notif->scd_flow) == kIwmAwdlTxQueue) {
+
+#if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
+    // D11: the AWDL aggregate queue belongs to the peer station. Standalone
+    // mode never reaches IEEE80211_S_RUN, so handle (and reclaim) AWDL BA
+    // notifications before the associated-state gate; otherwise aggregates
+    // are sent but never reclaimed and the 192-slot ring stalls.
+    if (awdlBaEnabled && ba_notif->sta_id == kIwmAwdlPeerStaId &&
+        le16toh(ba_notif->scd_flow) == awdlAggQueue) {
         iwm_awdl_ba_notif(sc, ba_notif);
         return;
     }
 #endif
+
+    if (ic->ic_state != IEEE80211_S_RUN)
+        return;
     
     if (ba_notif->sta_id != IWM_STATION_ID ||
         !IEEE80211_ADDR_EQ(in->in_macaddr, ba_notif->sta_addr))
@@ -1583,12 +1586,24 @@ iwm_rx_tx_cmd(struct iwm_softc *sc, struct iwm_rx_packet *pkt,
     // This queue never updates the AP's watchdog or rate-control state.
     if (qid == kIwmAwdlTxQueue && awdlTx.generation == sc->sc_generation) {
         if (tx_resp->frame_count == 1) {
-            iwm_awdl_tx_complete(sc, tx_resp, cmd_hdr->idx);
+            iwm_awdl_tx_complete(sc, tx_resp, cmd_hdr->idx, qid, IWM_MONITOR_STA_ID);
         } else {
             // D11: one aggregate tx response covers a whole A-MPDU (iwlwifi
             // only records rate info here too). The ring tail moves when the
             // matching BA notification reports the SCD's new SSN; see
             // iwm_awdl_ba_notif().
+            ++awdlTx.aggRuns;
+            awdlTx.aggFrames += tx_resp->frame_count;
+            if (tx_resp->frame_count > awdlTx.aggMax)
+                awdlTx.aggMax = tx_resp->frame_count;
+        }
+        return;
+    }
+    if (qid == awdlAggQueue && awdlBaStaApplied &&
+        awdlTx.generation == sc->sc_generation) {
+        if (tx_resp->frame_count == 1) {
+            iwm_awdl_tx_complete(sc, tx_resp, cmd_hdr->idx, qid, kIwmAwdlPeerStaId);
+        } else {
             ++awdlTx.aggRuns;
             awdlTx.aggFrames += tx_resp->frame_count;
             if (tx_resp->frame_count > awdlTx.aggMax)
@@ -1812,6 +1827,11 @@ iwm_tx(struct iwm_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac,
         tid = IWM_TID_NON_QOS;
     else
         tid = IWM_MAX_TID_COUNT;
+    // Only the dedicated peer-station queue carries BA aggregation. Action,
+    // group and any fallback traffic stays on the monitor station queue.
+    const bool awdlAgg = awdl && awdlAmpdu && hasqos &&
+        awdlBaEnabled && awdlBaAccepted && awdlBaStaApplied &&
+        type == IEEE80211_FC0_TYPE_DATA;
     
     /*
      * Map EDCA categories to Tx data queues.
@@ -1824,7 +1844,7 @@ iwm_tx(struct iwm_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac,
     if (rocLifetime)
         qid = IWM_DQA_AUX_QUEUE;
     else if (awdl)
-        qid = kIwmAwdlTxQueue;
+        qid = awdlAgg ? awdlAggQueue : kIwmAwdlTxQueue;
     else if (isset(sc->sc_enabled_capa, IWM_UCODE_TLV_CAPA_DQA_SUPPORT))
         qid = IWM_DQA_MIN_MGMT_QUEUE + ac;
     else
@@ -1893,8 +1913,18 @@ iwm_tx(struct iwm_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac,
 #else
             const bool mimo2 = false;
 #endif
-            tx->rate_n_flags = htole32((uint32_t(awdlAntenna) << IWM_RATE_MCS_ANT_POS) |
-                                       RATE_MCS_HT_MSK | (mimo2 ? 15U : 7U));
+            if (awdlVht80Active && mimo2) {
+                // VHT 80 MHz, 2 spatial streams, MCS9, short GI. The station
+                // context was configured FAT_EN_80MHZ | MIMO_EN_MIMO2 in
+                // iwm_awdl_tx_setup() when the association is 80 MHz wide.
+                tx->rate_n_flags = htole32((uint32_t(awdlAntenna) << IWM_RATE_MCS_ANT_POS) |
+                                           RATE_MCS_VHT_MSK | RATE_MCS_CHAN_WIDTH_80 |
+                                           RATE_MCS_SGI_MSK | IWL_RATE_VHT_MIMO2_MCS_9_PLCP);
+            } else {
+                tx->rate_n_flags = htole32((uint32_t(awdlAntenna) << IWM_RATE_MCS_ANT_POS) |
+                                           RATE_MCS_HT_MSK | (mimo2 ? 15U : 7U));
+            }
+            awdlTx.rateFlags = le32toh(tx->rate_n_flags);
         } else {
             tx->rate_n_flags = htole32((uint32_t(awdlAntenna) << IWM_RATE_MCS_ANT_POS) |
                                        iwl_mvm_mac80211_idx_to_hwrate(awdlRateIndex));
@@ -1961,8 +1991,15 @@ iwm_tx(struct iwm_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac,
     // M2c: the peer has a block ack agreement with us, so allow this frame to
     // start an A-MPDU. Without the hint the firmware keeps sending single
     // MPDUs even on an aggregation queue.
-    if (awdlAmpdu && hasqos)
+    if (awdlAgg && awdlLqEnabled && awdlLqApplied)
+        ; /* LLuptak sends aggregate frames without AGG_START once LQ is active. */
+    else if (awdlAmpdu && hasqos)
         flags |= IWM_TX_CMD_FLG_AGG_START;
+    // LLuptak PR #729: aggregated AWDL data uses the peer station LQ table.
+    if (awdlAgg && awdlLqEnabled && awdlLqApplied) {
+        flags |= IWM_TX_CMD_FLG_STA_RATE;
+        tx->initial_rate_index = 0;
+    }
     
     if (!awdl && type == IEEE80211_FC0_TYPE_DATA &&
         !IEEE80211_IS_MULTICAST(wh->i_addr1) &&
@@ -1983,7 +2020,8 @@ iwm_tx(struct iwm_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac,
         flags |= (IWM_TX_CMD_FLG_ACK | IWM_TX_CMD_FLG_BAR);
     }
     
-    tx->sta_id = rocLifetime ? IWM_AUX_STA_ID : awdl ? IWM_MONITOR_STA_ID : IWM_STATION_ID;
+    tx->sta_id = rocLifetime ? IWM_AUX_STA_ID : awdlAgg ? kIwmAwdlPeerStaId :
+        awdl ? IWM_MONITOR_STA_ID : IWM_STATION_ID;
     
     if (type == IEEE80211_FC0_TYPE_MGT) {
         if (subtype == IEEE80211_FC0_SUBTYPE_ASSOC_REQ ||
@@ -2010,7 +2048,8 @@ iwm_tx(struct iwm_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac,
     
     tx->len = htole16(totlen);
     tx->tid_tspec = tid;
-    tx->life_time = htole32(rocLifetime ? rocLifetime :
+    tx->life_time = htole32(rocLifetime ? rocLifetime : awdlAgg ?
+        IWM_TX_CMD_LIFE_TIME_INFINITE :
         awdl ? IWM_TX_CMD_LIFE_TIME_PROBE_RESP : IWM_TX_CMD_LIFE_TIME_INFINITE);
     
     /* Set physical address of "scratch area". */
@@ -2240,11 +2279,11 @@ iwm_awdl_tx_setup(struct iwm_softc *sc, uint32_t macIdAndColor)
         awdlTx.queueResult = EBUSY;
         return EBUSY;
     }
-    // An aggregation queue has to be created as one: TID 7 with aggregate set.
-    // With IWM_MAX_TID_COUNT and agg 0 the firmware has no TID to build an
-    // A-MPDU from; on the monitor queue (2) it never aggregates at all.
-    const int queueTid = awdlBaEnabled ? kAwdlBaTid : IWM_MAX_TID_COUNT;
-    const int queueAgg = awdlBaEnabled ? 1 : 0;
+    // Queue 17 on the monitor station is the non-aggregated AWDL path for
+    // action/group frames and single-frame fallback. BA aggregation uses the
+    // dedicated peer station + queue 10 set up by iwm_awdl_ba_apply().
+    const int queueTid = IWM_MAX_TID_COUNT;
+    const int queueAgg = 0;
     const int queueErr = iwm_enable_txq(sc, IWM_MONITOR_STA_ID, kIwmAwdlTxQueue,
                                        IWM_TX_FIFO_BE, 0, queueTid, queueAgg);
     if (epoch == awdlEpoch && generation == sc->sc_generation && !dmaDetaching)
@@ -2256,24 +2295,44 @@ iwm_awdl_tx_setup(struct iwm_softc *sc, uint32_t macIdAndColor)
         return queueErr;
 
     awdlMacIdColor = macIdAndColor;
-    struct iwm_add_sta_cmd cmd{};
-    cmd.sta_id = IWM_MONITOR_STA_ID;
-    cmd.mac_id_n_color = htole32(macIdAndColor);
-    cmd.tfd_queue_msk = htole32(1U << kIwmAwdlTxQueue);
-    cmd.tid_disable_tx = htole16(0xffff);
-    cmd.station_flags = htole32(IWM_STA_FLG_FAT_EN_20MHZ |
-        (awdlMimo2x2 ? IWM_STA_FLG_MIMO_EN_MIMO2 : IWM_STA_FLG_MIMO_EN_SISO));
-    cmd.station_flags_msk = htole32(IWM_STA_FLG_FAT_EN_MSK | IWM_STA_FLG_MIMO_EN_MSK);
+    const bool wantVht80 = awdlVht80 && awdlMimo2x2 &&
+        (awdlStandaloneBound ||
+         (sc->sc_ic.ic_bss != nullptr &&
+          sc->sc_ic.ic_state >= IEEE80211_S_ASSOC &&
+          sc->sc_ic.ic_bss->ni_chw == IEEE80211_CHAN_WIDTH_80));
     const bool haveStaType = isset(sc->sc_ucode_api, IWM_UCODE_TLV_API_STA_TYPE);
-    if (haveStaType)
-        cmd.station_type = IWM_STA_GENERAL_PURPOSE;
+    bool useVht80 = wantVht80;
     uint32_t status = IWM_ADD_STA_SUCCESS;
-    int err = iwm_send_cmd_pdu_status(sc, IWM_ADD_STA,
-        haveStaType ? sizeof(cmd) : sizeof(struct iwm_add_sta_cmd_v7), &cmd, &status);
-    if (!live())
-        return ECANCELED;
-    if (!err && (status & IWM_ADD_STA_STATUS_MASK) != IWM_ADD_STA_SUCCESS)
-        err = EIO;
+    int err;
+    for (;;) {
+        struct iwm_add_sta_cmd cmd{};
+        cmd.sta_id = IWM_MONITOR_STA_ID;
+        cmd.mac_id_n_color = htole32(macIdAndColor);
+        cmd.tfd_queue_msk = htole32(1U << kIwmAwdlTxQueue);
+        cmd.tid_disable_tx = htole16(0xffff);
+        cmd.station_flags = htole32((useVht80 ? IWM_STA_FLG_FAT_EN_80MHZ : IWM_STA_FLG_FAT_EN_20MHZ) |
+            (awdlMimo2x2 ? IWM_STA_FLG_MIMO_EN_MIMO2 : IWM_STA_FLG_MIMO_EN_SISO));
+        cmd.station_flags_msk = htole32(IWM_STA_FLG_FAT_EN_MSK | IWM_STA_FLG_MIMO_EN_MSK);
+        if (haveStaType)
+            cmd.station_type = IWM_STA_GENERAL_PURPOSE;
+        status = IWM_ADD_STA_SUCCESS;
+        err = iwm_send_cmd_pdu_status(sc, IWM_ADD_STA,
+            haveStaType ? sizeof(cmd) : sizeof(struct iwm_add_sta_cmd_v7), &cmd, &status);
+        if (!live())
+            return ECANCELED;
+        if (!err && (status & IWM_ADD_STA_STATUS_MASK) != IWM_ADD_STA_SUCCESS)
+            err = EIO;
+        if (!err)
+            break;
+        if (useVht80) {
+            /* Keep AWDL alive if the firmware rejects 80 MHz station flags. */
+            useVht80 = false;
+            ++awdlVht80Fallbacks;
+            continue;
+        }
+        break;
+    }
+    awdlVht80Active = useVht80 && !err;
     awdlTx.staResult = err;
     if (err) {
         // The queue already names this station. Recovery resets both if ADD failed.
@@ -2297,19 +2356,61 @@ iwm_awdl_tx_teardown(struct iwm_softc *sc)
     if (!live())
         return ECANCELED;
     awdlTx.ready = false;
-    int err = iwm_flush_tx_path(sc, 1U << kIwmAwdlTxQueue);
+    uint32_t awdlFlushMask = 1U << kIwmAwdlTxQueue;
+    if (awdlAggQueueEnabled)
+        awdlFlushMask |= 1U << awdlAggQueue;
+    int err = iwm_flush_tx_path(sc, awdlFlushMask);
     if (!live())
         return ECANCELED;
     if (err)
         return err;
 
-    // Disable the queue while its station still exists. Reversing these two
-    // commands caused firmware assert 0x219F in the AC3168 tests.
+    // Stop the peer station's TID/queue before removing the station. Same
+    // ordering that avoids LMAC assert 0x21A0 on Intel 9000 DQA.
+    if (awdlPeerStaCreated) {
+        if (awdlAggQueueEnabled) {
+            struct iwm_add_sta_cmd peerStop{};
+            peerStop.sta_id = kIwmAwdlPeerStaId;
+            peerStop.mac_id_n_color = htole32(awdlMacIdColor);
+            peerStop.add_modify = IWM_STA_MODE_MODIFY;
+            peerStop.modify_mask = IWM_STA_MODIFY_TID_DISABLE_TX;
+            peerStop.tid_disable_tx = htole16(0xffff);
+            peerStop.station_flags_msk = htole32(IWM_STA_FLG_DISABLE_TX);
+            peerStop.station_flags = 0;
+            iwm_send_cmd_pdu(sc, IWM_ADD_STA, 0, sizeof(peerStop), &peerStop);
+            if (!live())
+                return ECANCELED;
+
+            struct iwm_scd_txq_cfg_cmd aggq{};
+            aggq.scd_queue = awdlAggQueue;
+            aggq.enable = IWM_SCD_CFG_DISABLE_QUEUE;
+            aggq.sta_id = kIwmAwdlPeerStaId;
+            aggq.tid = awdlBaTidActive;
+            err = iwm_send_cmd_pdu(sc, IWM_SCD_QUEUE_CFG, 0, sizeof(aggq), &aggq);
+            if (!live())
+                return ECANCELED;
+            if (err)
+                return err;
+            awdlAggQueueEnabled = false;
+        }
+        struct iwm_rm_sta_cmd peerRm{};
+        peerRm.sta_id = kIwmAwdlPeerStaId;
+        err = iwm_send_cmd_pdu(sc, IWM_REMOVE_STA, 0, sizeof(peerRm), &peerRm);
+        if (!live())
+            return ECANCELED;
+        if (err)
+            return err;
+        awdlPeerStaCreated = false;
+        iwm_reset_tx_ring(sc, &sc->txq[awdlAggQueue]);
+    }
+
+    // Disable the monitor queue while its station still exists. Reversing
+    // these two commands caused firmware assert 0x219F in the AC3168 tests.
     struct iwm_scd_txq_cfg_cmd queue{};
     queue.scd_queue = kIwmAwdlTxQueue;
     queue.enable = IWM_SCD_CFG_DISABLE_QUEUE;
     queue.sta_id = IWM_MONITOR_STA_ID;
-    queue.tid = awdlBaEnabled ? kAwdlBaTid : IWM_MAX_TID_COUNT;
+    queue.tid = IWM_MAX_TID_COUNT;
     err = iwm_send_cmd_pdu(sc, IWM_SCD_QUEUE_CFG, 0, sizeof(queue), &queue);
     if (!live())
         return ECANCELED;
@@ -2334,10 +2435,41 @@ iwm_awdl_tx_reset()
 {
     awdlTx.ready = false;
     awdlTx.halted = false;
+    awdlVht80Active = false;
+    // A Block Ack agreement belongs to the AWDL session that negotiated it.
+    // Keeping awdlBaAccepted across teardown made the next AirDrop skip the
+    // ADDBA handshake, enable TID7 and install LQ against a session the peer
+    // no longer had: aggregates went out with txed>0 / txed_2_done=0 and
+    // the firmware eventually raised firmware-sw-error.
+    awdlBaAccepted = false;
+    awdlBaTried = false;
+    awdlBaAttempts = 0;
+    awdlBaNextTryUS = 0;
+    awdlBaBlock = 0;
+    awdlBaAnswers = 0;
+    awdlBaStatus = 0xffff;
+    awdlBaStaApplied = false;
+    awdlPeerStaCreated = false;
+    awdlAggQueueEnabled = false;
+    awdlAggQueueResult = 0;
+    awdlBaTidChosen = false;
+    awdlBaTidActive = uint8_t(kAwdlBaTid);
+    awdlAggQueue = kIwmAwdlAggQueue;
+    awdlBaSeq = 0;
+    awdlBaStartSeq = 0;
+    awdlLqArmed = false;
+    awdlLqApplied = false;
     awdlTx.generation = -1;
     awdlTx.lastProgress = 0;
     awdlTx.lastSync = 0;
     awdlTx.lastData = 0;
+    awdlTx.txGapCount = 0;
+    awdlTx.txGapOver1ms = 0;
+    awdlTx.txGapOver3ms = 0;
+    awdlTx.txGapOver5ms = 0;
+    awdlTx.txGapMaxUS = 0;
+    awdlTx.txGapSumUS = 0;
+    awdlTx.txLastSubmitUS = 0;
 }
 
 // M2c probe: ask the peer for a Block Ack session on TID 0. Nothing changes in
@@ -2351,28 +2483,166 @@ iwm_awdl_ba_apply(struct iwm_softc *sc)
 {
     if (awdlBaStaApplied)
         return 0;
+    if (!awdlTx.ready || awdlTx.generation != sc->sc_generation)
+        return 0;
+    if (!awdlAwSyncAddr[0])
+        return 0;
+    const bool haveStaType = isset(sc->sc_ucode_api, IWM_UCODE_TLV_API_STA_TYPE);
+
+    // 1) Dedicated peer station (sta_id 3). Monitor station 2 stays the
+    // non-aggregated AWDL injection path.
+    if (!awdlPeerStaCreated) {
+        struct iwm_add_sta_cmd add{};
+        add.sta_id = kIwmAwdlPeerStaId;
+        add.mac_id_n_color = htole32(awdlMacIdColor);
+        memcpy(add.addr, awdlAwSyncAddr, ETHER_ADDR_LEN);
+        add.tid_disable_tx = htole16(0xffff);
+        add.station_flags = htole32((awdlVht80Active ? IWM_STA_FLG_FAT_EN_80MHZ : IWM_STA_FLG_FAT_EN_20MHZ) |
+            (awdlMimo2x2 ? IWM_STA_FLG_MIMO_EN_MIMO2 : IWM_STA_FLG_MIMO_EN_SISO) |
+            IWM_STA_FLG_MAX_AGG_SIZE_1024K);
+        add.station_flags_msk = htole32(IWM_STA_FLG_FAT_EN_MSK | IWM_STA_FLG_MIMO_EN_MSK |
+            IWM_STA_FLG_MAX_AGG_SIZE_MSK | IWM_STA_FLG_AGG_MPDU_DENS_MSK);
+        if (haveStaType)
+            add.station_type = IWM_STA_LINK;
+        uint32_t st = IWM_ADD_STA_SUCCESS;
+        const int err = iwm_send_cmd_pdu_status(sc, IWM_ADD_STA,
+            haveStaType ? sizeof(add) : sizeof(struct iwm_add_sta_cmd_v7), &add, &st);
+        awdlBaStaResult = err ? uint32_t(err) : st;
+        if (err || (st & IWM_ADD_STA_STATUS_MASK) != IWM_ADD_STA_SUCCESS)
+            return err ? err : EIO;
+        awdlPeerStaCreated = true;
+    }
+
+    // 2) Dedicated aggregate queue 10 with TID 0, as in LLuptak agg_enable().
+    if (!awdlAggQueueEnabled) {
+        if (sc->agg_queue_mask & (1U << awdlAggQueue)) {
+            awdlAggQueueResult = EBUSY;
+            return EBUSY;
+        }
+        if (!iwm_nic_lock(sc)) {
+            awdlAggQueueResult = EBUSY;
+            return EBUSY;
+        }
+        const int err = iwm_enable_txq(sc, kIwmAwdlPeerStaId, awdlAggQueue,
+            IWM_TX_FIFO_BE, 0, awdlBaTidActive, 1);
+        iwm_nic_unlock(sc);
+        awdlAggQueueResult = err ? uint32_t(err) : 0;
+        if (err) {
+            awdlBaStaResult = uint32_t(err);
+            return err;
+        }
+        awdlAggQueueEnabled = true;
+    }
+
+    // 3) Bind queue 10 to the peer station and enable TID 0 TX A-MPDU.
     struct iwm_add_sta_cmd cmd{};
-    // A modify, not an add: the station and its queue already exist, and an add
-    // for a live station is what faulted the firmware earlier.
-    cmd.sta_id = IWM_MONITOR_STA_ID;
+    cmd.sta_id = kIwmAwdlPeerStaId;
     cmd.add_modify = IWM_STA_MODE_MODIFY;
     cmd.modify_mask = IWM_STA_MODIFY_QUEUES | IWM_STA_MODIFY_TID_DISABLE_TX;
     cmd.mac_id_n_color = htole32(awdlMacIdColor);
-    cmd.tfd_queue_msk = htole32(1U << kIwmAwdlTxQueue);
-    // D11: enable only the AWDL session's TID; the queue's TID in SCD is kAwdlBaTid.
-    cmd.tid_disable_tx = htole16(uint16_t(~(1U << kAwdlBaTid)));
-    cmd.station_flags = htole32(IWM_STA_FLG_FAT_EN_20MHZ |
-        (awdlMimo2x2 ? IWM_STA_FLG_MIMO_EN_MIMO2 : IWM_STA_FLG_MIMO_EN_SISO));
-    cmd.station_flags_msk = htole32(IWM_STA_FLG_FAT_EN_MSK | IWM_STA_FLG_MIMO_EN_MSK);
-    const bool haveStaType = isset(sc->sc_ucode_api, IWM_UCODE_TLV_API_STA_TYPE);
+    cmd.tfd_queue_msk = htole32(1U << awdlAggQueue);
+    cmd.tid_disable_tx = htole16(uint16_t(~(1U << awdlBaTidActive)));
+    cmd.station_flags = htole32((awdlVht80Active ? IWM_STA_FLG_FAT_EN_80MHZ : IWM_STA_FLG_FAT_EN_20MHZ) |
+        (awdlMimo2x2 ? IWM_STA_FLG_MIMO_EN_MIMO2 : IWM_STA_FLG_MIMO_EN_SISO) |
+        IWM_STA_FLG_MAX_AGG_SIZE_1024K);
+    cmd.station_flags_msk = htole32(IWM_STA_FLG_FAT_EN_MSK | IWM_STA_FLG_MIMO_EN_MSK |
+        IWM_STA_FLG_MAX_AGG_SIZE_MSK | IWM_STA_FLG_AGG_MPDU_DENS_MSK);
     if (haveStaType)
-        cmd.station_type = IWM_STA_GENERAL_PURPOSE;
+        cmd.station_type = IWM_STA_LINK;
     uint32_t status = IWM_ADD_STA_SUCCESS;
     const int err = iwm_send_cmd_pdu_status(sc, IWM_ADD_STA,
         haveStaType ? sizeof(cmd) : sizeof(struct iwm_add_sta_cmd_v7), &cmd, &status);
     awdlBaStaResult = err ? uint32_t(err) : status;
-    if (!err && (status & IWM_ADD_STA_STATUS_MASK) == IWM_ADD_STA_SUCCESS)
+    if (!err && (status & IWM_ADD_STA_STATUS_MASK) == IWM_ADD_STA_SUCCESS) {
+        // Fresh BA window: start the QoS TID0 stream at the SSN we put in the
+        // ADDBA Request (0), independent of how far awdlDataSeq ran during the
+        // handshake wait. The peer's 64-frame window expects this exact value.
+        awdlBaSeq = awdlBaStartSeq;
         awdlBaStaApplied = true;
+    }
+    return err;
+}
+
+// LLuptak PR #729 port: install a VHT80 2SS MCS9 SGI+LDPC rate table and a
+// 63-subframe A-MPDU limit on the AWDL monitor station. Only used when the
+// Block Ack path is enabled; single-frame VHT80 remains on per-frame rates.
+int ItlIwm::
+iwm_awdl_lq_apply(struct iwm_softc *sc)
+{
+    if (!awdlLqEnabled || !awdlTx.ready || awdlTx.generation != sc->sc_generation ||
+        awdlLqApplied)
+        return 0;
+    const uint8_t tx_ant = iwm_fw_valid_tx_ant(sc);
+    if (!tx_ant)
+        return EINVAL;
+    const bool has_2ss = awdlMimo2x2 && ((tx_ant & (tx_ant - 1U)) != 0);
+    const bool vht80 = awdlVht80Active && awdlVht80 && has_2ss;
+    const uint8_t ss_ant_bits = (tx_ant & 1U) ? 1U : 2U;
+    const uint32_t ss_ant = uint32_t(ss_ant_bits) << IWM_RATE_MCS_ANT_POS;
+    const uint32_t ab_ant = IWM_RATE_MCS_ANT_AB_MSK;
+
+    struct iwm_lq_cmd lq{};
+    lq.sta_id = kIwmAwdlPeerStaId;
+    lq.single_stream_ant_msk = ss_ant_bits;
+    lq.dual_stream_ant_msk = has_2ss ? (tx_ant & 0x3U) : ss_ant_bits;
+    lq.agg_time_limit = htole16(4000);
+    lq.agg_disable_start_th = 3;
+    // Bisect after the 63-frame run faulted: keep the LQ table/STA_RATE but
+    // start at the S31 aggregate limit of 8 frames.
+    lq.agg_frame_cnt_limit = 16;
+    unsigned idx = 0;
+    const auto push_rate = [&](uint32_t rnf) {
+        if (idx < IWM_LQ_MAX_RETRY_NUM)
+            lq.rs_table[idx++] = htole32(rnf);
+    };
+    if (vht80) {
+        // No LDPC: the working per-frame VHT80 rate (0x0400f019) uses BCC;
+        // adding RATE_MCS_LDPC_MSK here produced 0x0c00f019, the only rate
+        // difference from the single-frame path that the iPad ACKs.
+        const uint32_t base_2ss = (1U << RATE_VHT_MCS_NSS_POS) | RATE_MCS_VHT_MSK |
+            RATE_MCS_CHAN_WIDTH_80 | RATE_MCS_SGI_MSK | ab_ant;
+        for (uint32_t mcs = 9; mcs >= 4; --mcs)
+            push_rate(mcs | base_2ss);
+        lq.mimo_delim = uint8_t(idx);
+        const uint32_t base_1ss = RATE_MCS_VHT_MSK |
+            RATE_MCS_CHAN_WIDTH_80 | RATE_MCS_SGI_MSK | ss_ant;
+        for (uint32_t mcs = 7; mcs >= 2; --mcs)
+            push_rate(mcs | base_1ss);
+        push_rate(0x09U | ss_ant); /* 24 Mbps OFDM */
+        push_rate(0x0BU | ss_ant); /* 18 Mbps OFDM */
+        push_rate(0x05U | ss_ant); /* 12 Mbps OFDM */
+        push_rate(0x0DU | ss_ant); /*  6 Mbps OFDM */
+    } else if (has_2ss) {
+        const uint32_t base_2ss = RATE_MCS_HT_MSK | RATE_MCS_CHAN_WIDTH_20 |
+            RATE_MCS_SGI_MSK | ab_ant;
+        for (uint32_t mcs = 15; mcs >= 10; --mcs)
+            push_rate(mcs | base_2ss);
+        lq.mimo_delim = uint8_t(idx);
+        const uint32_t base_1ss = RATE_MCS_HT_MSK | RATE_MCS_CHAN_WIDTH_20 |
+            RATE_MCS_SGI_MSK | ss_ant;
+        for (uint32_t mcs = 7; mcs >= 2; --mcs)
+            push_rate(mcs | base_1ss);
+        push_rate(0x09U | ss_ant);
+        push_rate(0x0BU | ss_ant);
+        push_rate(0x05U | ss_ant);
+        push_rate(0x0DU | ss_ant);
+    } else {
+        const uint32_t base_1ss = RATE_MCS_HT_MSK | RATE_MCS_CHAN_WIDTH_20 |
+            RATE_MCS_SGI_MSK | ss_ant;
+        for (int mcs = 7; mcs >= 0; --mcs)
+            push_rate(uint32_t(mcs) | base_1ss);
+        const uint8_t ofdm[8] = {0x0CU, 0x08U, 0x0AU, 0x09U, 0x0BU, 0x05U, 0x0FU, 0x0DU};
+        for (uint8_t p : ofdm)
+            push_rate(uint32_t(p) | ss_ant);
+    }
+    while (idx < IWM_LQ_MAX_RETRY_NUM)
+        push_rate(0x0DU | ss_ant);
+
+    awdlLqTopRate = le32toh(lq.rs_table[0]);
+    ++awdlLqSends;
+    const int err = iwl_mvm_send_lq_cmd(sc, &lq);
+    awdlLqResult = uint32_t(err);
+    awdlLqApplied = err == 0;
     return err;
 }
 
@@ -2385,9 +2655,18 @@ iwm_awdl_ba_request(struct iwm_softc *sc)
     awdlBaBlock = 1;
     // A single attempt can land in the peer's doze window, so retry a bounded
     // number of times instead of giving up after the first submit.
-    if (awdlBaAccepted || awdlBaAttempts >= 10)
-        return 0;
     const uint64_t baNowUS = iwmAwdlTxUptimeUS();
+    if (awdlBaAccepted)
+        return 0;
+    // After a full round of unanswered requests, wait five seconds and try
+    // again: in standalone mode the peer may not have been awake for any of
+    // the first ten attempts, and giving up permanently leaves AirDrop
+    // stuck on single-frame TX for the rest of the session.
+    if (awdlBaAttempts >= 10) {
+        if (baNowUS < awdlBaNextTryUS + 5000000)
+            return 0;
+        awdlBaAttempts = 0;
+    }
     if (awdlBaNextTryUS > baNowUS)
         return 0;
     awdlBaBlock = 2;
@@ -2406,14 +2685,51 @@ iwm_awdl_ba_request(struct iwm_softc *sc)
     if (iwm_aw_sync_wait(baNowUS, &baHoldUS))
         return 0;
     awdlBaBlock = 0;
+    if (!awdlBaTidChosen) {
+        // Pick a TID / DQA queue that the AP link is not already using. The
+        // AP owns TID 0 -> queue 10 and TID 3 -> queue 13 on this router, so
+        // hard-coding queue 10 made iwm_enable_txq() a silent no-op.
+        // TID 7 is the TID the iPad actually answers in AWDL; TID 0 is the
+        // fallback (it was accepted too), then the remaining TIDs. TID6 was
+        // ignored by the peer in the 2026-12-25 test.
+        // Without an associated AP, queue 10 (TID 0) is free and the iPad's
+        // inbound ADDBA requests in standalone mode ask for TID 0, so prefer
+        // TID 0 there. With an AP association, TID 0/queue 10 is usually owned
+        // by the AP link, so start at TID 7 as before.
+        static constexpr uint8_t kTidOrderStandalone[] = {0, 7, 6, 5, 4, 3, 2, 1};
+        static constexpr uint8_t kTidOrder[] = {7, 0, 6, 5, 4, 3, 2, 1};
+        const uint8_t *tidOrder = awdlStandaloneBound ? kTidOrderStandalone : kTidOrder;
+        for (size_t ti = 0; ti < 8; ++ti) {
+            const uint8_t tid = tidOrder[ti];
+            const int q = IWM_FIRST_AGG_TX_QUEUE + tid;
+            if (q == kIwmAwdlTxQueue)
+                continue;
+            if (sc->agg_queue_mask & (1U << q))
+                continue;
+            awdlBaTidActive = tid;
+            awdlAggQueue = q;
+            awdlBaTidChosen = true;
+            break;
+        }
+        if (!awdlBaTidChosen) {
+            ++awdlBaErrors;
+            return EBUSY;
+        }
+    }
     awdlBaNextTryUS = baNowUS + 1000000;
     ++awdlBaToken;
+    // Ask the peer to start a fresh BA window at sequence 0. Non-QoS frames
+    // sent while the handshake is pending keep their own awdlDataSeq counter;
+    // starting the TID0 BA stream at 0 avoids the wait-time gap exceeding the
+    // 64-frame BA window (which made every aggregate out-of-window, txed_2_done=0).
+    const uint16_t baStartSeq = 0;
+    awdlBaStartSeq = baStartSeq;
     uint8_t frame[64] = {};
     // addr3 is the AWDL wildcard BSSID, not the peer's own address: the peer
     // ACKs on addr1 either way, but only a matching BSSID makes it act on the
     // frame. Our own sync frames use this same constant.
     const size_t length = ItlAWDL::buildAddbaRequest(frame, sizeof(frame), awdlAwSyncAddr,
-        sc->sc_awdl_addr, ItlAWDL::kIwmRxAwdlBssid, awdlBaToken, kAwdlBaTid, 64, 0, 0, true);
+        sc->sc_awdl_addr, ItlAWDL::kIwmRxAwdlBssid, awdlBaToken, awdlBaTidActive, 64, baStartSeq, 0, true);
     if (!length) {
         ++awdlBaErrors;
         return EINVAL;
@@ -2440,35 +2756,49 @@ int ItlIwm::
 iwm_awdl_tx_submit(struct iwm_softc *sc, mbuf_t packet, const uint8_t *address)
 {
     auto *bss = sc->sc_ic.ic_bss;
-    auto &ring = sc->txq[kIwmAwdlTxQueue];
     // Standalone (-itlawdlunassoc) runs without an association, where the default
     // node's ni_chan is IEEE80211_CHAN_ANYC; the channel comes from
     // sc_awdl_channel in that case.
     const bool standalone = awdlStandaloneBound;
     if (dmaDetaching || !bss ||
         (!standalone && (!bss->ni_chan || bss->ni_chan == IEEE80211_CHAN_ANYC)) ||
-        ring.queued >= kIwmAwdlTxWindow || mbuf_next(packet) || mbuf_len(packet) > MCLBYTES ||
+        mbuf_next(packet) || mbuf_len(packet) > MCLBYTES ||
         mbuf_pkthdr_len(packet) != mbuf_len(packet)) {
         mbuf_freem(packet);
         return ENOBUFS;
     }
     auto *frameBytes = static_cast<uint8_t *>(mbuf_data(packet));
     const auto kind = ItlAWDL::classifyIwmTx(frameBytes, mbuf_len(packet), address);
+    const bool useAggQueue = awdlBaEnabled && awdlBaAccepted && awdlBaStaApplied &&
+        kind == ItlAWDL::IwmTxFrame::UnicastData &&
+        !mbuf_next(packet) && mbuf_len(packet) + 2 <= MCLBYTES;
+    auto &ring = sc->txq[useAggQueue ? awdlAggQueue : kIwmAwdlTxQueue];
+    if (ring.queued >= kIwmAwdlTxWindow) {
+        mbuf_freem(packet);
+        return ENOBUFS;
+    }
+    // Delay the monitor station's LQ table until unicast data actually starts.
+    // Installing it during setup changes how group/AWDL discovery frames are
+    // sent and made AirDrop fail before any unicast exchange.
+    if (kind == ItlAWDL::IwmTxFrame::UnicastData && awdlLqEnabled && awdlBaStaApplied &&
+        !awdlLqApplied)
+        awdlLqArmed = true;
     // Large AWDL data frames mean an AirDrop transfer is actually running;
     // periodic background sync/keepalive frames must not defer Wi-Fi scans.
     if (kind == ItlAWDL::IwmTxFrame::UnicastData && mbuf_len(packet) >= 500)
         awdlBigTxUS = iwmAwdlTxUptimeUS();
-    if (awdlBaEnabled && awdlBaAccepted && kind == ItlAWDL::IwmTxFrame::UnicastData &&
-        !mbuf_next(packet) && mbuf_len(packet) + 2 <= MCLBYTES) {
+    bool baQos = false;
+    if (useAggQueue) {
         // A-MPDU requires QoS data. The two QoS bytes go right after the three
         // addresses, so the payload keeps its offset relative to the end.
         const size_t qlen = mbuf_len(packet);
         memmove(frameBytes + 26, frameBytes + 24, qlen - 24);
         frameBytes[0] = 0x88;
-        frameBytes[24] = uint8_t(kAwdlBaTid);
+        frameBytes[24] = uint8_t(awdlBaTidActive);
         frameBytes[25] = 0x00;
         mbuf_setlen(packet, qlen + 2);
         mbuf_pkthdr_setlen(packet, qlen + 2);
+        baQos = true;
     }
     // Sequence control: injected frames reach the device queue without the
     // station path that normally stamps a TID sequence number, so a constant
@@ -2476,7 +2806,12 @@ iwm_awdl_tx_submit(struct iwm_softc *sc, mbuf_t packet, const uint8_t *address)
     // frame as a duplicate while still ACKing at the radio level. Stamp our own
     // counter and let it wrap inside the 12-bit field.
     if (kind != ItlAWDL::IwmTxFrame::Action && mbuf_len(packet) >= 24) {
-        const uint16_t seq = (uint16_t)((awdlDataSeq++ & 0x0fff) << IEEE80211_SEQ_SEQ_SHIFT);
+        // The BA agreement starts at SSN 0, so QoS/TID7 frames need their own
+        // sequence space. Sharing awdlDataSeq with group/AWDL discovery frames
+        // started the first aggregate beyond the peer's BA window, producing
+        // txed>0 / txed_2_done=0 and eventually firmware-sw-error.
+        const unsigned seqNo = baQos ? awdlBaSeq++ : awdlDataSeq++;
+        const uint16_t seq = (uint16_t)((seqNo & 0x0fff) << IEEE80211_SEQ_SEQ_SHIFT);
         frameBytes[22] = (uint8_t)(seq & 0xff);
         frameBytes[23] = (uint8_t)(seq >> 8);
     }
@@ -2523,15 +2858,35 @@ iwm_awdl_tx_submit(struct iwm_softc *sc, mbuf_t packet, const uint8_t *address)
         ++awdlTx.submitted;
     } else {
         ++awdlTx.data;
-        awdlTx.lastData = iwmAwdlTxUptimeUS();
+        const uint64_t nowUS = iwmAwdlTxUptimeUS();
+        awdlTx.lastData = nowUS;
+        // Gap triage: bulk data frames entering the ring. Uniform ~140us gaps
+        // point at QUIC pacing; multi-ms gaps point at AWDL scheduling or
+        // channel occupancy. Ignore >200ms as session/menu idle.
+        if (mbuf_len(packet) >= 500) {
+            if (awdlTx.txLastSubmitUS && nowUS > awdlTx.txLastSubmitUS) {
+                const uint64_t gap = nowUS - awdlTx.txLastSubmitUS;
+                if (gap < 200000) {
+                    ++awdlTx.txGapCount;
+                    awdlTx.txGapSumUS += gap;
+                    if (gap > awdlTx.txGapMaxUS)
+                        awdlTx.txGapMaxUS = uint32_t(gap);
+                    if (gap >= 1000) ++awdlTx.txGapOver1ms;
+                    if (gap >= 3000) ++awdlTx.txGapOver3ms;
+                    if (gap >= 5000) ++awdlTx.txGapOver5ms;
+                }
+            }
+            awdlTx.txLastSubmitUS = nowUS;
+        }
     }
     return 0;
 }
 
 void ItlIwm::
-iwm_awdl_tx_complete(struct iwm_softc *sc, struct iwm_tx_resp *response, uint8_t index)
+iwm_awdl_tx_complete(struct iwm_softc *sc, struct iwm_tx_resp *response, uint8_t index,
+    int qid, uint8_t staId)
 {
-    auto &ring = sc->txq[kIwmAwdlTxQueue];
+    auto &ring = sc->txq[qid];
     const int next = IWM_AGG_SSN_TO_TXQ_IDX(iwm_get_scd_ssn(response));
     if (next == ring.tail || !iwm_txq_advance_valid(&ring, next))
         return;
@@ -2564,7 +2919,7 @@ iwm_awdl_tx_complete(struct iwm_softc *sc, struct iwm_tx_resp *response, uint8_t
             ++(ok ? awdlTx.ok : awdlTx.failed);
         }
         --ring.queued;
-        iwm_reset_sched(sc, ring.qid, slot, IWM_MONITOR_STA_ID);
+        iwm_reset_sched(sc, ring.qid, slot, staId);
         iwm_txd_done(sc, &entry);
     }
     awdlTx.lastProgress = ring.queued ? iwmAwdlTxUptimeUS() : 0;
@@ -2579,10 +2934,19 @@ iwm_awdl_tx_complete(struct iwm_softc *sc, struct iwm_tx_resp *response, uint8_t
 void ItlIwm::
 iwm_awdl_ba_notif(struct iwm_softc *sc, struct iwm_ba_notif *ba)
 {
-    auto &ring = sc->txq[kIwmAwdlTxQueue];
+    auto &ring = sc->txq[awdlAggQueue];
     ++awdlTx.aggBaRuns;
     awdlTx.aggBaTxed += ba->txed;
     awdlTx.aggBaAcked += ba->txed_2_done;
+    awdlBaNotifTid = ba->tid;
+    awdlBaNotifSeqCtl = le16toh(ba->seq_ctl);
+    awdlBaNotifScdSsn = le16toh(ba->scd_ssn);
+    awdlBaNotifFlow = le16toh(ba->scd_flow);
+    awdlBaNotifTxed = ba->txed;
+    awdlBaNotifAcked = ba->txed_2_done;
+    const uint64_t bm = le64toh(ba->bitmap);
+    awdlBaNotifBmLo = uint32_t(bm);
+    awdlBaNotifBmHi = uint32_t(bm >> 32);
     if (ba->txed > awdlTx.aggBaMax)
         awdlTx.aggBaMax = ba->txed;
     const int next = IWM_AGG_SSN_TO_TXQ_IDX(le16toh(ba->scd_ssn));
@@ -2599,7 +2963,7 @@ iwm_awdl_ba_notif(struct iwm_softc *sc, struct iwm_ba_notif *ba)
         else
             ++awdlTx.ok;
         --ring.queued;
-        iwm_reset_sched(sc, ring.qid, slot, IWM_MONITOR_STA_ID);
+        iwm_reset_sched(sc, ring.qid, slot, kIwmAwdlPeerStaId);
         iwm_txd_done(sc, &entry);
     }
     awdlTx.lastProgress = ring.queued ? iwmAwdlTxUptimeUS() : 0;
@@ -2740,8 +3104,11 @@ iwm_awdl_tx_tick(struct iwm_softc *sc, uint8_t channel, const uint8_t *address)
     if (!awdlTx.ready || awdlTx.halted || awdlTx.generation != sc->sc_generation || dmaDetaching)
         return 0;
     auto &ring = sc->txq[kIwmAwdlTxQueue];
+    auto &aggRing = sc->txq[awdlAggQueue];
+    const auto queuedTotal = [&] { return ring.queued + aggRing.queued; };
     const uint64_t now = iwmAwdlTxUptimeUS();
-    if (ring.queued && awdlTx.lastProgress && now - awdlTx.lastProgress >= kIwmAwdlTxTimeoutUS) {
+    if (queuedTotal() && awdlTx.lastProgress &&
+        now - awdlTx.lastProgress >= kIwmAwdlTxTimeoutUS) {
         awdlTx.halted = true;
         ++awdlTx.stuck;
         return ETIMEDOUT;
@@ -2755,7 +3122,7 @@ iwm_awdl_tx_tick(struct iwm_softc *sc, uint8_t channel, const uint8_t *address)
 
     const bool dataActive = awdlTx.lastData && now - awdlTx.lastData < 1000000;
     const uint64_t syncPeriod = dataActive ? 100000 : 45000;
-    if (ring.queued < kIwmAwdlTxWindow && (!awdlTx.lastSync || now - awdlTx.lastSync >= syncPeriod)) {
+    if (queuedTotal() < kIwmAwdlTxWindow && (!awdlTx.lastSync || now - awdlTx.lastSync >= syncPeriod)) {
         awdlTx.lastSync = now;
         mbuf_t packet = nullptr;
         const auto built = itlAWDLIwmBuildSyncProbe(getController(), &packet, now, channel);
@@ -2780,7 +3147,7 @@ iwm_awdl_tx_tick(struct iwm_softc *sc, uint8_t channel, const uint8_t *address)
     // D8: push up to 32 frames per 2 ms tick so the firmware always has a batch
     // waiting when it starts an A-MPDU (AGG_START). With only 8 it drained each
     // frame before the next arrived and the Ba session never aggregated.
-    for (unsigned sent = 0; sent < 32 && ring.queued < kIwmAwdlTxWindow; ++sent) {
+    for (unsigned sent = 0; sent < 32 && queuedTotal() < kIwmAwdlTxWindow; ++sent) {
         mbuf_t packet = nullptr;
         const auto built = itlAWDLBuildTransmit(getController(), &packet);
         if (built != kIOReturnSuccess || !packet) {
@@ -2788,6 +3155,10 @@ iwm_awdl_tx_tick(struct iwm_softc *sc, uint8_t channel, const uint8_t *address)
                 mbuf_freem(packet);
             break;
         }
+        if (awdlLqEnabled && awdlBaStaApplied && !awdlLqApplied &&
+            ItlAWDL::classifyIwmTx(static_cast<const uint8_t *>(mbuf_data(packet)),
+                                   mbuf_len(packet), address) == ItlAWDL::IwmTxFrame::UnicastData)
+            iwm_awdl_lq_apply(sc);
         if (iwm_awdl_tx_submit(sc, packet, address))
             ++awdlTx.submitErrors;
         else if (awdlAwSyncEnabled) {
@@ -2809,6 +3180,7 @@ iwm_awdl_tx_publish()
     // Stall triage: queued frames mean the peer or firmware stopped completing;
     // an old last-progress with an empty queue means nothing was handed to us.
     root->setProperty("ITLAWDLIwmTxQueued", com.txq[kIwmAwdlTxQueue].queued, 32);
+    root->setProperty("ITLAWDLIwmTxAggQueued", com.txq[awdlAggQueue].queued, 32);
     root->setProperty("ITLAWDLIwmTxSubmitErrors", awdlTx.submitErrors, 32);
     root->setProperty("ITLAWDLIwmTxNoStatus", awdlTx.noStatus, 32);
     root->setProperty("ITLAWDLIwmTxAggRuns", awdlTx.aggRuns, 32);
@@ -2825,6 +3197,13 @@ iwm_awdl_tx_publish()
         uint32_t((txNowUS - awdlTx.lastProgress) / 1000) : 0xffffffff, 32);
     root->setProperty("ITLAWDLIwmTxDataAgeMS", awdlTx.lastData ?
         uint32_t((txNowUS - awdlTx.lastData) / 1000) : 0xffffffff, 32);
+    root->setProperty("ITLAWDLIwmTxGapCount", awdlTx.txGapCount, 32);
+    root->setProperty("ITLAWDLIwmTxGapAvgUS", awdlTx.txGapCount ?
+        uint32_t(awdlTx.txGapSumUS / awdlTx.txGapCount) : 0, 32);
+    root->setProperty("ITLAWDLIwmTxGapMaxUS", awdlTx.txGapMaxUS, 32);
+    root->setProperty("ITLAWDLIwmTxGapOver1ms", awdlTx.txGapOver1ms, 32);
+    root->setProperty("ITLAWDLIwmTxGapOver3ms", awdlTx.txGapOver3ms, 32);
+    root->setProperty("ITLAWDLIwmTxGapOver5ms", awdlTx.txGapOver5ms, 32);
     root->setProperty("ITLAWDLIwmBaEnabled", awdlBaEnabled);
     root->setProperty("ITLAWDLIwmBaTried", awdlBaTried);
     root->setProperty("ITLAWDLIwmBaAccepted", awdlBaAccepted);
@@ -2837,7 +3216,33 @@ iwm_awdl_tx_publish()
     root->setProperty("ITLAWDLIwmBaSeen", awdlBaSeen, 32);
     root->setProperty("ITLAWDLIwmBaStaApplied", awdlBaStaApplied);
     root->setProperty("ITLAWDLIwmBaStaResult", awdlBaStaResult, 32);
+    root->setProperty("ITLAWDLIwmPeerStaCreated", awdlPeerStaCreated);
+    root->setProperty("ITLAWDLIwmAggQueueEnabled", awdlAggQueueEnabled);
+    root->setProperty("ITLAWDLIwmAggQueueResult", awdlAggQueueResult, 32);
+    root->setProperty("ITLAWDLIwmBaTidActive", uint32_t(awdlBaTidActive), 32);
+    root->setProperty("ITLAWDLIwmAggQueueId", uint32_t(awdlAggQueue), 32);
+    root->setProperty("ITLAWDLIwmLqEnabled", awdlLqEnabled);
+    root->setProperty("ITLAWDLIwmLqArmed", awdlLqArmed);
+    root->setProperty("ITLAWDLIwmBaStartSeq", awdlBaStartSeq, 32);
+    root->setProperty("ITLAWDLIwmBaSeqNext", awdlBaSeq & 0x0fff, 32);
+    root->setProperty("ITLAWDLIwmDataSeqNext", awdlDataSeq & 0x0fff, 32);
+    root->setProperty("ITLAWDLIwmBaNotifTid", awdlBaNotifTid, 32);
+    root->setProperty("ITLAWDLIwmBaNotifSeqCtl", awdlBaNotifSeqCtl, 32);
+    root->setProperty("ITLAWDLIwmBaNotifScdSsn", awdlBaNotifScdSsn, 32);
+    root->setProperty("ITLAWDLIwmBaNotifFlow", awdlBaNotifFlow, 32);
+    root->setProperty("ITLAWDLIwmBaNotifTxed", awdlBaNotifTxed, 32);
+    root->setProperty("ITLAWDLIwmBaNotifAcked", awdlBaNotifAcked, 32);
+    root->setProperty("ITLAWDLIwmBaNotifBmLo", awdlBaNotifBmLo, 32);
+    root->setProperty("ITLAWDLIwmBaNotifBmHi", awdlBaNotifBmHi, 32);
+    root->setProperty("ITLAWDLIwmLqApplied", awdlLqApplied);
+    root->setProperty("ITLAWDLIwmLqResult", awdlLqResult, 32);
+    root->setProperty("ITLAWDLIwmLqSends", awdlLqSends, 32);
+    root->setProperty("ITLAWDLIwmLqTopRate", awdlLqTopRate, 32);
     root->setProperty("ITLAWDLIwmMimo2x2", awdlMimo2x2);
+    root->setProperty("ITLAWDLIwmVht80", awdlVht80);
+    root->setProperty("ITLAWDLIwmVht80Active", awdlVht80Active);
+    root->setProperty("ITLAWDLIwmVht80Fallbacks", awdlVht80Fallbacks, 32);
+    root->setProperty("ITLAWDLIwmTxRateFlags", awdlTx.rateFlags, 32);
     root->setProperty("ITLAWDLIwmValidTxAnt", uint32_t(iwm_fw_valid_tx_ant(&com)), 32);
     char baHex[3 * sizeof(awdlBaSample) + 1] = {};
     for (unsigned i = 0; i < awdlBaSampleLen && i < sizeof(awdlBaSample); ++i)
