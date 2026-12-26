@@ -14,6 +14,9 @@
 #include <kern/clock.h>
 #include <kern/thread_call.h>
 #include <mach/mach_time.h>
+#include <mach/vm_prot.h>
+#include <mach-o/loader.h>
+#include <sys/kauth.h>
 #include <sys/vnode.h>
 #include "BTLEAdvPatches.hpp"
 #include "BTLEAdvHci.hpp"
@@ -24,11 +27,7 @@
 #include "BTLEAdvSwIrk.hpp"
 #include "BTLEAdvInquiry.hpp"
 
-// Patches bluetoothd's pages as they're validated, the same way BlueToolFixup does.
-// Lilu's onProcLoad route was tried first and didn't apply to this process.
-static mach_vm_address_t orig_cs_validate {};
-// bluetoothd pages validated again while still patched, given their original bytes for the check (#62).
-static uint32_t revalidations {};
+// Process-private COW patching for bluetoothd (avoids mutating shared APFS-compressed UBC pages).
 static bool patchScanning {};
 // Experimental, off by default: -btleadvnodupfilter turns bluetoothd's scan duplicate filter off.
 static bool patchDuplicateFilter {};
@@ -56,72 +55,6 @@ static uint64_t irkMarkerSinceNs {};                   // when the oldest pendin
 static bool irkResolutionOn {};                  // LE Set Address Resolution Enable(1) sent since the last reset
 static int32_t irkLastAddStatus = -1, irkLastPrivacyStatus = -1, irkLastResolutionStatus = -1;   // the controller's own answers
 static constexpr uint64_t kIrkMarkerExpiryNs = 2000000000ULL;
-
-// The original bytes of every bluetoothd page a kext patched, for APFS's integrity check (BTLEAdvVerify.hpp, #62).
-// This hook sees BlueToolFixup's patches too when it runs outside BlueToolFixup's, that is when BTLEAdvFixup loads
-// after BlueToolFixup. pagesLock, a mutex, guards patchedPages, pageScratch and the bluetoothd vnode; it's held
-// across the validation of one bluetoothd page, never across an allocation, a registry write or the check itself.
-static BTLEAdv::PatchedPages *patchedPages {};
-static uint8_t *pageScratch {};
-static IOLock *pagesLock {};
-static vnode_t bluetoothdVnode {};
-static uint32_t bluetoothdVid {};
-static thread_call_t publishCall {};
-
-static void patched_cs_validate_page(vnode_t vp, memory_object_t pager, memory_object_offset_t page_offset,
-                                     const void *data, int *validated_p, int *tainted_p, int *nx_p) {
-    char path[PATH_MAX];
-    int pathlen = PATH_MAX;
-    if (vn_getpath(vp, path, &pathlen) != 0 || LIKELY(strcmp(path, "/usr/sbin/bluetoothd") != 0)) {
-        FunctionCast(patched_cs_validate_page, orig_cs_validate)(vp, pager, page_offset, data, validated_p, tainted_p, nx_p);
-        return;
-    }
-    // The page as it came from disk, before any hook in the chain changes it.
-    const bool keep = data && patchedPages && pageScratch && pagesLock;
-    // A page validated again while it still holds its patches (#62, "Code Signature Invalid"): it gets its original
-    // bytes back for the check, and its patches again after it.
-    const BTLEAdv::PatchedPage *again = nullptr;
-    if (keep) {
-        IOLockLock(pagesLock);
-        if (bluetoothdVnode == vp && bluetoothdVid == vnode_vid(vp))
-            again = BTLEAdv::patchedPageAt(*patchedPages, page_offset, static_cast<const uint8_t *>(data));
-        if (again) {
-            memcpy(const_cast<void *>(data), again->original, PAGE_SIZE);
-            __atomic_add_fetch(&revalidations, 1, __ATOMIC_RELAXED);
-        }
-        memcpy(pageScratch, data, PAGE_SIZE);
-    }
-    FunctionCast(patched_cs_validate_page, orig_cs_validate)(vp, pager, page_offset, data, validated_p, tainted_p, nx_p);
-    // Each set only matches its own bluetoothd build; on any other build nothing changes.
-    if (data)
-        for (const auto &patch : BTLEAdv::kPatches)
-            if ((!patch.scanningOnly || patchScanning) && (!patch.dupFilter || patchDuplicateFilter) &&
-                (!patch.localKeys || patchLocalKeys) && (!patch.irkList || patchIrkList) &&
-                KernelPatcher::findAndReplace(const_cast<void *>(data), PAGE_SIZE, patch.find, patch.size,
-                                              patch.replace, patch.size)) {
-                if (patch.localKeys)
-                    __atomic_add_fetch(&localKeysPages, 1, __ATOMIC_RELAXED);
-                if (patch.irkList)
-                    __atomic_add_fetch(&irkPages, 1, __ATOMIC_RELAXED);
-            }
-    if (!keep)
-        return;
-    // Every recorded patch back, BlueToolFixup's included when its hook isn't in this chain. Only after a validation
-    // that passed: a page that failed keeps the bytes it was checked with.
-    if (again && validated_p && *validated_p && !(tainted_p && *tainted_p))
-        memcpy(const_cast<void *>(data), again->patched, PAGE_SIZE);
-    // A new vnode for the file has its own pages: the old records don't apply to it.
-    const uint32_t vid = vnode_vid(vp);
-    if (bluetoothdVnode != vp || bluetoothdVid != vid) {
-        patchedPages->count = 0;
-        bluetoothdVnode = vp;
-        bluetoothdVid = vid;
-    }
-    const bool added = BTLEAdv::recordPatchedPage(*patchedPages, page_offset, pageScratch, static_cast<const uint8_t *>(data));
-    IOLockUnlock(pagesLock);
-    if (added && publishCall)
-        thread_call_enter(publishCall);
-}
 
 // bluetoothd talks to the controller over USB control requests. Commands it doesn't send in
 // the required order are added here, after the command they depend on. Their completion
@@ -180,108 +113,241 @@ static void noteHook(const char *key, uint32_t value) {
     IORegistryEntry::getRegistryRoot()->setProperty(key, value, 32);
 }
 
-// APFS's check of file data read from disk (#62). For bluetoothd's file, when the block being checked holds a
-// page as the patches left it, the check gets a copy with that page's original bytes; the pages themselves keep
-// their patches. Every other file, and every other kind of call, goes straight through.
-// decmpfs calls the filesystem's function through the vnode's operation table (the kernel inlines VNOP_VERIFY
-// there), so the hook is on APFS's apfs_vnop_verify, which takes the arguments as one struct.
-struct VerifyArgs {
-    void *desc;
-    vnode_t vp;
-    off_t foffset;
-    uint8_t *buf;
-    size_t bufsize;
-    size_t *verifyBlockSize;
-    void **verifyContext;
-    int flags;
-    vfs_context_t context;
-#if !defined(BTLEADV_SEQUOIA) && !defined(BTLEADV_SONOMA) && !defined(BTLEADV_VENTURA)
-    void *verifyKind;   // from macOS 26 (22H730's VNOP_VERIFY passes the Sonoma layout)
-#endif
+// Process-private COW patching for /usr/sbin/bluetoothd via kauth + _task_set_main_thread_qos.
+// Avoids mutating shared APFS-compressed UBC pages, preventing SIGBUS on pagein under memory pressure.
+using t_getMapMin = vm_map_offset_t (*)(vm_map_t);
+using t_getTaskMap = vm_map_t (*)(task_t);
+using t_getBsdtaskInfo = proc_t (*)(task_t);
+using t_vmMapSwitchProtect = void (*)(vm_map_t, boolean_t);
+using t_vmMapReadUser = kern_return_t (*)(vm_map_t, vm_map_address_t, const void *, vm_size_t);
+using t_vmMapWriteUser = kern_return_t (*)(vm_map_t, const void *, vm_map_address_t, vm_size_t);
+using t_csprocDisableEnforcement = void (*)(proc_t);
+
+static t_getMapMin orgGetMapMin {};
+static t_getTaskMap orgGetTaskMap {};
+static t_getBsdtaskInfo orgGetBsdtaskInfo {};
+static t_vmMapSwitchProtect orgVmMapSwitchProtect {};
+static t_vmMapReadUser orgVmMapReadUser {};
+static t_vmMapWriteUser orgVmMapWriteUser {};
+static t_csprocDisableEnforcement orgCsprocDisableEnforcement {};
+static mach_vm_address_t orgTaskSetMainThreadQos {};
+
+struct PendingExec {
+    thread_t thread;
+    uint64_t seq;
+    bool active;
 };
-static mach_vm_address_t orig_apfs_verify {};
-static uint32_t verifyRescues {}, verifyRescueFailures {};
 
-// #121: _apfs_vnop_verify's address, found in the Boot KC's symbol table when Lilu's patcher loads
-// (BTLEAdvKcSymbol.hpp). Without keepsyms=1 the kernel frees that table about a second into boot, at about the time
-// APFS loads, so a lookup by name on APFS's load event can read freed memory (Lilu faulted at boot on one Mac).
-// Found early, the hook is routed by address and needs no lookup then. BTLEAdvVerifyLookup is the early lookup's
-// result (1 found, other values as BTLEAdv::KcLookup). With keepsyms=1, BTLEAdvVerifyLookupMatch is 1 when Lilu's
-// own lookup on APFS's load gives the same address.
-static bool apfsHookWanted {}, keepSymbols {};
-static mach_vm_address_t apfsVerifyAddress {};
-static const uint8_t *readRunningKC(void *, uint64_t addr, uint64_t) {
-    return reinterpret_cast<const uint8_t *>(addr);
+static constexpr size_t kMaxPendingExec = 32;
+static PendingExec pendingExecs[kMaxPendingExec] {};
+static uint64_t pendingSeq {};
+static IOSimpleLock *pendingLock {};
+static kauth_listener_t kauthListener {};
+static uint32_t kauthCookie {};
+static bool kauthReady {};
+static bool qosHooked {};
+static bool vmSymsReady {};
+
+static void disableWxEnforcement(proc_t targetProc, vm_map_t map) {
+    if (targetProc && orgCsprocDisableEnforcement)
+        orgCsprocDisableEnforcement(targetProc);
+    if (orgVmMapSwitchProtect)
+        orgVmMapSwitchProtect(map, FALSE);
 }
-static void findApfsVerify() {
-    uint32_t result = BTLEAdv::KcNoHeader;
-    MachInfo *kc = MachInfo::create();
-    if (kc) {
-        const mach_vm_address_t base = kc->findKernelBase();
-        MachInfo::deleter(kc);
-        uint64_t value = 0;
-        if (base)
-            result = BTLEAdv::kcFindSymbol(nullptr, readRunningKC, base, "com.apple.filesystems.apfs",
-                                           "_apfs_vnop_verify", value);
-        if (result == BTLEAdv::KcFound)
-            apfsVerifyAddress = value;
+
+static bool findTextSegmentRange(vm_map_t map, vm_map_offset_t &textStart, vm_map_size_t &textSize) {
+    vm_map_offset_t baseAddr = orgGetMapMin(map);
+    textStart = baseAddr;
+    mach_header_64 hdr {};
+    kern_return_t kr = orgVmMapReadUser(map, baseAddr, &hdr, sizeof(hdr));
+    if (kr != KERN_SUCCESS) {
+        SYSLOG("btleadv", "failed to read Mach-O header at 0x%llx (%d)", (uint64_t)baseAddr, kr);
+        return false;
     }
-    if (result != BTLEAdv::KcFound)
-        SYSLOG("btleadv", "integrity check: _apfs_vnop_verify not found in the Boot KC (%u)", result);
-    noteHook("BTLEAdvVerifyLookup", result);
-}
-
-static int patched_apfs_verify(VerifyArgs *args) {
-    // Only checks of file data: no flags, or the filesystem's own context (VNODE_VERIFY_WITH_CONTEXT).
-    if (LIKELY(!args || args->vp != bluetoothdVnode) || !args->buf || !args->bufsize || args->foffset < 0 ||
-        (args->flags & ~2) || !pagesLock)
-        return FunctionCast(patched_apfs_verify, orig_apfs_verify)(args);
-    IOLockLock(pagesLock);
-    const bool needed = args->vp == bluetoothdVnode && vnode_vid(args->vp) == bluetoothdVid &&
-                        BTLEAdv::holdsPatchedBytes(*patchedPages, uint64_t(args->foffset), args->buf, args->bufsize);
-    IOLockUnlock(pagesLock);
-    if (!needed)
-        return FunctionCast(patched_apfs_verify, orig_apfs_verify)(args);
-    uint8_t *copy = static_cast<uint8_t *>(IOMalloc(args->bufsize));
-    int error;
-    if (copy) {
-        memcpy(copy, args->buf, args->bufsize);
-        IOLockLock(pagesLock);
-        BTLEAdv::restoreOriginalBytes(*patchedPages, uint64_t(args->foffset), copy, args->bufsize);
-        IOLockUnlock(pagesLock);
-        VerifyArgs copied = *args;
-        copied.buf = copy;
-        error = FunctionCast(patched_apfs_verify, orig_apfs_verify)(&copied);
-        IOFree(copy, args->bufsize);
-    } else {
-        error = FunctionCast(patched_apfs_verify, orig_apfs_verify)(args);
+    if (hdr.magic != MH_MAGIC_64) {
+        SYSLOG("btleadv", "unexpected Mach-O magic 0x%x at 0x%llx", hdr.magic, (uint64_t)baseAddr);
+        return false;
     }
-    bumpCounter(copy && !error ? verifyRescues : verifyRescueFailures);
-    if (publishCall)
-        thread_call_enter(publishCall);
-    return error;
+    size_t cmdsSize = hdr.sizeofcmds;
+    if (cmdsSize == 0 || cmdsSize > 64 * 1024) {
+        SYSLOG("btleadv", "unexpected sizeofcmds %zu", cmdsSize);
+        return false;
+    }
+    auto *cmds = Buffer::create<uint8_t>(cmdsSize);
+    if (!cmds) {
+        SYSLOG("btleadv", "failed to allocate load commands buffer");
+        return false;
+    }
+    bool found = false;
+    kr = orgVmMapReadUser(map, baseAddr + sizeof(mach_header_64), cmds, cmdsSize);
+    if (kr == KERN_SUCCESS) {
+        size_t offset = 0;
+        for (uint32_t i = 0; i < hdr.ncmds && offset + sizeof(load_command) <= cmdsSize; i++) {
+            auto *lc = reinterpret_cast<load_command *>(cmds + offset);
+            if (lc->cmdsize < sizeof(load_command) || offset + lc->cmdsize > cmdsSize)
+                break;
+            if (lc->cmd == LC_SEGMENT_64 && lc->cmdsize >= sizeof(segment_command_64)) {
+                auto *seg = reinterpret_cast<segment_command_64 *>(lc);
+                if (strncmp(seg->segname, SEG_TEXT, sizeof(seg->segname)) == 0) {
+                    textStart = baseAddr;
+                    textSize = seg->vmsize;
+                    found = true;
+                    break;
+                }
+            }
+            offset += lc->cmdsize;
+        }
+    }
+    Buffer::deleter(cmds);
+    return found;
 }
 
-// Registry keys for the above, written from a thread call: the hooks run where a registry write isn't safe.
-static void publishVerify(thread_call_param_t, thread_call_param_t) {
-    uint32_t count = 0, full = 0;
-    IOLockLock(pagesLock);
-    count = uint32_t(patchedPages->count);
-    full = patchedPages->full;
-    IOLockUnlock(pagesLock);
-    noteHook("BTLEAdvPatchedPages", count);
-    noteHook("BTLEAdvPatchedPagesFull", full);
-    noteHook("BTLEAdvVerifyRescues", __atomic_load_n(&verifyRescues, __ATOMIC_RELAXED));
-    noteHook("BTLEAdvVerifyRevalidations", __atomic_load_n(&revalidations, __ATOMIC_RELAXED));
-    noteHook("BTLEAdvVerifyRescueFailures", __atomic_load_n(&verifyRescueFailures, __ATOMIC_RELAXED));
+static bool patchPageForBluetoothd(uint8_t *pagePtr) {
+    bool modified = false;
+    for (const auto &patch : BTLEAdv::kPatches) {
+        if ((!patch.scanningOnly || patchScanning) && (!patch.dupFilter || patchDuplicateFilter) &&
+            (!patch.localKeys || patchLocalKeys) && (!patch.irkList || patchIrkList) &&
+            KernelPatcher::findAndReplace(pagePtr, PAGE_SIZE, patch.find, patch.size, patch.replace, patch.size)) {
+            modified = true;
+            if (patch.localKeys)
+                __atomic_add_fetch(&localKeysPages, 1, __ATOMIC_RELAXED);
+            if (patch.irkList)
+                __atomic_add_fetch(&irkPages, 1, __ATOMIC_RELAXED);
+        }
+    }
+    return modified;
+}
+
+static void onBluetoothdLoaded(proc_t targetProc, vm_map_t map) {
+    if (!map) {
+        SYSLOG("btleadv", "missing vm_map for /usr/sbin/bluetoothd");
+        return;
+    }
+
+    vm_map_offset_t textStart = 0;
+    vm_map_size_t textSize = 0;
+    if (!findTextSegmentRange(map, textStart, textSize) || textSize == 0) {
+        return;
+    }
+
+    static constexpr size_t kChunkSize = 16 * PAGE_SIZE;
+    auto *buf = Buffer::create<uint8_t>(kChunkSize);
+    if (!buf) {
+        SYSLOG("btleadv", "failed to allocate scan buffer for /usr/sbin/bluetoothd");
+        return;
+    }
+
+    bool wxDisabled = false;
+    size_t matchedPages = 0;
+    size_t patchedPagesCount = 0;
+
+    for (vm_map_size_t off = 0; off < textSize; off += kChunkSize) {
+        size_t toRead = (textSize - off < kChunkSize) ? static_cast<size_t>(textSize - off) : kChunkSize;
+        if (orgVmMapReadUser(map, textStart + off, buf, toRead) != KERN_SUCCESS)
+            continue;
+
+        for (size_t pageOff = 0; pageOff + PAGE_SIZE <= toRead; pageOff += PAGE_SIZE) {
+            uint8_t *pagePtr = buf + pageOff;
+            if (!patchPageForBluetoothd(pagePtr))
+                continue;
+
+            matchedPages++;
+            if (!wxDisabled) {
+                disableWxEnforcement(targetProc, map);
+                wxDisabled = true;
+            }
+
+            vm_map_offset_t pageAddr = textStart + off + pageOff;
+            kern_return_t kr = vm_protect(map, pageAddr, PAGE_SIZE, FALSE, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
+            if (kr != KERN_SUCCESS)
+                kr = vm_protect(map, pageAddr, PAGE_SIZE, FALSE, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE);
+            if (kr != KERN_SUCCESS) {
+                SYSLOG("btleadv", "vm_protect rw failed at 0x%llx (%d)", (uint64_t)pageAddr, kr);
+                continue;
+            }
+
+            kr = orgVmMapWriteUser(map, pagePtr, pageAddr, PAGE_SIZE);
+            if (kr != KERN_SUCCESS) {
+                SYSLOG("btleadv", "vm_map_write_user failed at 0x%llx (%d)", (uint64_t)pageAddr, kr);
+            } else {
+                patchedPagesCount++;
+            }
+
+            kern_return_t restoreKr = vm_protect(map, pageAddr, PAGE_SIZE, FALSE, VM_PROT_READ | VM_PROT_EXECUTE);
+            if (restoreKr != KERN_SUCCESS) {
+                SYSLOG("btleadv", "vm_protect rx restore failed at 0x%llx (%d)", (uint64_t)pageAddr, restoreKr);
+            }
+        }
+    }
+
+    Buffer::deleter(buf);
+    DBGLOG("btleadv", "patched %zu/%zu COW page(s) in /usr/sbin/bluetoothd", patchedPagesCount, matchedPages);
+
+    noteHook("BTLEAdvPatchedPages", uint32_t(patchedPagesCount));
     if (patchLocalKeys)
         noteHook("BTLEAdvLocalKeys", __atomic_load_n(&localKeysPages, __ATOMIC_RELAXED));
-    if (patchIrkList) {
+    if (patchIrkList)
         noteHook("BTLEAdvIrkPatches", __atomic_load_n(&irkPages, __ATOMIC_RELAXED));
-        noteHook("BTLEAdvIrkLastAddStatus", uint32_t(__atomic_load_n(&irkLastAddStatus, __ATOMIC_RELAXED)));
-        noteHook("BTLEAdvIrkPrivacyStatus", uint32_t(__atomic_load_n(&irkLastPrivacyStatus, __ATOMIC_RELAXED)));
-        noteHook("BTLEAdvIrkResolutionStatus", uint32_t(__atomic_load_n(&irkLastResolutionStatus, __ATOMIC_RELAXED)));
+}
+
+static int execListener(kauth_cred_t, void *idata, kauth_action_t action, uintptr_t, uintptr_t arg1, uintptr_t, uintptr_t) {
+    if (idata != &kauthCookie || action != KAUTH_FILEOP_EXEC || !arg1 || !pendingLock)
+        return 0;
+
+    const char *path = reinterpret_cast<const char *>(arg1);
+    if (strcmp(path, "/usr/sbin/bluetoothd") != 0)
+        return 0;
+
+    thread_t thr = current_thread();
+    IOSimpleLockLock(pendingLock);
+    size_t slot = kMaxPendingExec;
+    size_t oldestSlot = 0;
+    uint64_t oldestSeq = UINT64_MAX;
+    for (size_t i = 0; i < kMaxPendingExec; i++) {
+        if (pendingExecs[i].active && pendingExecs[i].thread == thr) {
+            slot = i;
+            break;
+        }
+        if (!pendingExecs[i].active && slot == kMaxPendingExec)
+            slot = i;
+        if (pendingExecs[i].seq < oldestSeq) {
+            oldestSeq = pendingExecs[i].seq;
+            oldestSlot = i;
+        }
     }
+    if (slot == kMaxPendingExec)
+        slot = oldestSlot;
+    pendingExecs[slot].thread = thr;
+    pendingExecs[slot].seq = ++pendingSeq;
+    pendingExecs[slot].active = true;
+    IOSimpleLockUnlock(pendingLock);
+    return 0;
+}
+
+static void taskSetMainThreadQos(task_t task, thread_t main_thread) {
+    FunctionCast(taskSetMainThreadQos, orgTaskSetMainThreadQos)(task, main_thread);
+
+    if (!pendingLock || !vmSymsReady)
+        return;
+
+    thread_t thr = current_thread();
+    bool found = false;
+    IOSimpleLockLock(pendingLock);
+    for (size_t i = 0; i < kMaxPendingExec; i++) {
+        if (pendingExecs[i].active && pendingExecs[i].thread == thr) {
+            pendingExecs[i].active = false;
+            found = true;
+            break;
+        }
+    }
+    IOSimpleLockUnlock(pendingLock);
+
+    if (!found || !task)
+        return;
+
+    vm_map_t map = orgGetTaskMap(task);
+    proc_t targetProc = orgGetBsdtaskInfo(task);
+    onBluetoothdLoaded(targetProc, map);
 }
 
 // Intel's vendor ID is also on hubs and other devices. Without the controller's product name, it
@@ -1384,8 +1450,6 @@ static IOReturn patched_pipe_io(void *that, IOMemoryDescriptor *dataBuffer, uint
 
 static const char *usbHostPaths[] {"/System/Library/Extensions/IOUSBHostFamily.kext/Contents/MacOS/IOUSBHostFamily"};
 static KernelPatcher::KextInfo usbHostInfo {"com.apple.iokit.IOUSBHostFamily", usbHostPaths, 1, {true}, {}, KernelPatcher::KextInfo::Unloaded};
-static const char *apfsPaths[] {"/System/Library/Extensions/apfs.kext/Contents/MacOS/apfs"};
-static KernelPatcher::KextInfo apfsInfo {"com.apple.filesystems.apfs", apfsPaths, 1, {true}, {}, KernelPatcher::KextInfo::Unloaded};
 
 static const char *bootargOff[] = {"-btleadvoff"};
 static const char *bootargDebug[] = {"-btleadvdbg"};
@@ -1430,105 +1494,39 @@ PluginConfiguration ADDPR(config) {
             advLogOn = checkKernelArgument("-btleadvlog") ||
                 (PE_parse_boot_argn("itlawdlsched", &sched, sizeof(sched)) && (sched & 2));
         }
-        // For the integrity check of bluetoothd's patched pages (#62). Without any of these it stays off and the
-        // pages are patched as before.
-        pagesLock = IOLockAlloc();
-        patchedPages = static_cast<BTLEAdv::PatchedPages *>(IOMalloc(sizeof(BTLEAdv::PatchedPages)));
-        pageScratch = static_cast<uint8_t *>(IOMalloc(PAGE_SIZE));
-        if (patchedPages)
-            memset(patchedPages, 0, sizeof(BTLEAdv::PatchedPages));
-        if (pagesLock && patchedPages && pageScratch)
-            publishCall = thread_call_allocate(publishVerify, nullptr);
-        if (!pagesLock || !patchedPages || !pageScratch || !publishCall) {
-            SYSLOG("btleadv", "no memory for the integrity check fix, it stays off");
-            if (patchedPages)
-                IOFree(patchedPages, sizeof(BTLEAdv::PatchedPages));
-            if (pageScratch)
-                IOFree(pageScratch, PAGE_SIZE);
-            if (pagesLock)
-                IOLockFree(pagesLock);
-            patchedPages = nullptr;
-            pageScratch = nullptr;
-            pagesLock = nullptr;
-        }
-        // -btleadvnoapfs skips the APFS hook (#121). The #62 crash after long uptimes can then come back.
-        const bool noApfs = checkKernelArgument("-btleadvnoapfs");
-        apfsHookWanted = pagesLock && !noApfs;
-        {
-            int keep = 0;
-            keepSymbols = PE_parse_boot_argn("keepsyms", &keep, sizeof(keep)) && keep;
-        }
+        pendingLock = IOSimpleLockAlloc();
         lilu.onPatcherLoadForce([](void *, KernelPatcher &patcher) {
-            // Before anything else: the Boot KC's symbols are only sure to be there this early (#121).
-            if (apfsHookWanted)
-                findApfsVerify();
-            KernelPatcher::RouteRequest route("_cs_validate_page", patched_cs_validate_page, orig_cs_validate);
-            if (!patcher.routeMultipleLong(KernelPatcher::KernelID, &route, 1))
-                SYSLOG("btleadv", "failed to route cs validation");
+            orgGetMapMin = reinterpret_cast<t_getMapMin>(patcher.solveSymbol(KernelPatcher::KernelID, "_get_map_min"));
+            orgGetTaskMap = reinterpret_cast<t_getTaskMap>(patcher.solveSymbol(KernelPatcher::KernelID, "_get_task_map"));
+            orgGetBsdtaskInfo = reinterpret_cast<t_getBsdtaskInfo>(patcher.solveSymbol(KernelPatcher::KernelID, "_get_bsdtask_info"));
+            orgVmMapSwitchProtect = reinterpret_cast<t_vmMapSwitchProtect>(patcher.solveSymbol(KernelPatcher::KernelID, "_vm_map_switch_protect"));
+            orgVmMapReadUser = reinterpret_cast<t_vmMapReadUser>(patcher.solveSymbol(KernelPatcher::KernelID, "_vm_map_read_user"));
+            orgVmMapWriteUser = reinterpret_cast<t_vmMapWriteUser>(patcher.solveSymbol(KernelPatcher::KernelID, "_vm_map_write_user"));
+            orgCsprocDisableEnforcement = reinterpret_cast<t_csprocDisableEnforcement>(patcher.solveSymbol(KernelPatcher::KernelID, "_csproc_disable_enforcement"));
+            patcher.clearError();
+
+            vmSymsReady = orgGetMapMin && orgGetTaskMap && orgGetBsdtaskInfo && orgVmMapReadUser && orgVmMapWriteUser;
+            if (!vmSymsReady) {
+                SYSLOG("btleadv", "failed to resolve VM symbols for COW patching");
+                return;
+            }
+
+            KernelPatcher::RouteRequest qosRoute {"_task_set_main_thread_qos", taskSetMainThreadQos, orgTaskSetMainThreadQos};
+            qosHooked = patcher.routeMultipleLong(KernelPatcher::KernelID, &qosRoute, 1, 0, 0);
+            if (!qosHooked) {
+                SYSLOG("btleadv", "failed to route _task_set_main_thread_qos");
+                patcher.clearError();
+                return;
+            }
+
+            if (pendingLock) {
+                kauthListener = kauth_listen_scope(KAUTH_SCOPE_FILEOP, execListener, &kauthCookie);
+                kauthReady = kauthListener != nullptr;
+                if (!kauthReady)
+                    SYSLOG("btleadv", "failed to register kauth exec listener");
+            }
+            noteHook("BTLEAdvVerifyHook", (kauthReady && qosHooked) ? 6 : 0);
         });
-        // Routed on its own: if it fails, bluetoothd is still patched, as before. BTLEAdvVerifyHook: 1 routed,
-        // 0 failed, 2 skipped by -btleadvnoapfs, 3 skipped because the address wasn't found early and, without
-        // keepsyms=1, a lookup by name now could read freed memory, 4 skipped because another plugin routed it
-        // first and, without keepsyms=1, routing on top of its jump would make Lilu panic, 5 skipped because another
-        // plugin routed it first with a short jump, which Lilu can't share even with keepsyms=1.
-        if (noApfs) {
-            SYSLOG("btleadv", "-btleadvnoapfs: APFS integrity check hook skipped");
-            noteHook("BTLEAdvVerifyHook", 2);
-        } else if (apfsHookWanted)
-            lilu.onKextLoadForce(&apfsInfo, 1, [](void *, KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) {
-                if (index != apfsInfo.loadIndex)
-                    return;
-                mach_vm_address_t from = apfsVerifyAddress;
-                if (from && size && (from < address || from - address >= size))
-                    from = 0;   // not inside the APFS that loaded
-                mach_vm_address_t byName = 0;
-                if (keepSymbols) {
-                    // The symbols stay mapped, so Lilu's own lookup is safe: check the early address against it.
-                    byName = patcher.solveSymbol(index, "_apfs_vnop_verify", address, size);
-                    patcher.clearError();
-                    if (from)
-                        noteHook("BTLEAdvVerifyLookupMatch", byName == from ? 1 : 0);
-                }
-                uint32_t state = 3;
-                if (byName && BTLEAdv::multiRouteWouldPanic(reinterpret_cast<const uint8_t *>(byName))) {
-                    // Another plugin routed it first with a short jump, which Lilu can't chain onto even by name
-                    // ("previous plugin had short jump type on a multiroute function"). Left out instead.
-                    SYSLOG("btleadv", "integrity check hook skipped: another plugin already routes it with a short jump");
-                    state = 5;
-                } else if (byName) {
-                    // By name, Lilu's multi-route call chains with another plugin's route of the same function,
-                    // in either load order (#121: a NootedRed fork also hooks it, and routeFunctionLong panics on
-                    // top of its slotted jump). 0.9.8 routed this way; it's only safe with the symbols mapped.
-                    KernelPatcher::RouteRequest route("_apfs_vnop_verify", patched_apfs_verify, orig_apfs_verify);
-                    patcher.clearError();
-                    const bool ok = patcher.routeMultipleLong(index, &route, 1, address, size);
-                    if (!ok) {
-                        orig_apfs_verify = 0;
-                        SYSLOG("btleadv", "failed to route the integrity check");
-                    }
-                    patcher.clearError();
-                    state = ok ? 1 : 0;
-                } else if (from && BTLEAdv::routeByAddressWouldPanic(reinterpret_cast<const uint8_t *>(from))) {
-                    // Another plugin routed it first with a jump only routeMultipleLong can chain onto, and that
-                    // needs a lookup by name. Left out instead of letting Lilu panic.
-                    SYSLOG("btleadv", "integrity check hook skipped: another plugin already routes it, boot with keepsyms=1 to share it");
-                    state = 4;
-                } else if (from) {
-                    patcher.clearError();
-                    const mach_vm_address_t routed =
-                        patcher.routeFunctionLong(from, reinterpret_cast<mach_vm_address_t>(patched_apfs_verify), true);
-                    const bool ok = patcher.getError() == KernelPatcher::Error::NoError && routed && routed != EINVAL;
-                    orig_apfs_verify = ok ? routed : 0;
-                    state = ok ? 1 : 0;
-                    if (!ok) {
-                        SYSLOG("btleadv", "failed to route the integrity check");
-                        patcher.clearError();
-                    }
-                } else {
-                    SYSLOG("btleadv", "integrity check hook skipped: no early address and no keepsyms=1");
-                }
-                noteHook("BTLEAdvVerifyHook", state);
-            });
         hciLock = IOLockAlloc();
         lengthLock = IOSimpleLockAlloc();
         if (!lengthLock)
