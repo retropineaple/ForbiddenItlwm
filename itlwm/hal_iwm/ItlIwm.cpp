@@ -200,6 +200,14 @@ attach(IOPCIDevice *device)
             /* S2: 2x2 MIMO HT (MCS15) for AWDL unicast data. */
             awdlMimo2x2 = awdlHtEnabled &&
                 PE_parse_boot_argn("-itlawdliwm2x2", &argument, sizeof(argument));
+            /* VHT 80 MHz 2x2 + SGI for AWDL unicast data. The -itlawdliwm*
+             * prefix collides with the base flag, so use an unrelated name. */
+            awdlVht80 = awdlMimo2x2 &&
+                PE_parse_boot_argn("-itlvht80", &argument, sizeof(argument));
+            /* LQ_CMD + STA_RATE opt-in: separate from -itlawdliwmba so BA can
+             * be tested with per-frame rates before enabling the LQ table. */
+            awdlLqEnabled = awdlBaEnabled &&
+                PE_parse_boot_argn("-itlv80lq", &argument, sizeof(argument));
             awdlAwSyncEnabled = awdlEnabled &&
                 PE_parse_boot_argn("-itlawdliwmawsync", &argument, sizeof(argument));
             /* Stall recovery: off by default. l3qua confirmed on the AC 9461 that it breaks
@@ -1591,59 +1599,16 @@ void ItlIwm::iwm_awdl_tick()
     const uint64_t now = iwm_awdl_now_us();
     const unsigned associated = iwm_awdl_associated_channel();
 #if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
-    // -itlawdlunassoc: keep Wi-Fi usable with no network joined. While the
-    // standalone listener is idle, tear it down and let one real firmware scan
-    // run every 20 s so the Mac can discover/join networks; skip the scan while
-    // AirDrop data is moving so transfers are not cut off. While a scan is being
-    // held back, complete pending WCL scan requests right away so macOS does not
-    // sit in "scanning" state for 20 s (that blocks AirDrop).
-    if (awdlStandaloneEnabled && !associated) {
-        const bool holding = awdlLastScanEndUS && now - awdlLastScanEndUS < 20000000ULL;
-        // A scan that never completes (lost SCAN_COMPLETE or iwm_umac_scan()
-        // failing before SCANNING is set) must not wedge the trigger flag: once
-        // held the trigger drops it regardless of `holding`, otherwise `due`
-        // stays blocked by a stale pending flag forever and Wi-Fi never scans.
-        if (awdlScanTriggerPending && now - awdlScanTriggerAtUS > 8000000ULL)
-            awdlScanTriggerPending = false;
-        if (holding && !(com.sc_flags & (IWM_FLAG_SCANNING | IWM_FLAG_BGSCAN)) &&
-            com.sc_ic.ic_wcl_scan_requested && com.sc_ic.ic_state == IEEE80211_S_SCAN &&
-            com.sc_ic.ic_event_handler)
-            (*com.sc_ic.ic_event_handler)(&com.sc_ic, IEEE80211_EVT_SCAN_DONE, NULL);
-        const bool due = !awdlLastScanEndUS || now - awdlLastScanEndUS >= 20000000ULL;
-        if (due && !awdlScanTriggerPending &&
-            !(com.sc_flags & (IWM_FLAG_SCANNING | IWM_FLAG_BGSCAN)) &&
-            (com.sc_ic.ic_state == IEEE80211_S_SCAN || com.sc_ic.ic_state == IEEE80211_S_INIT)) {
-            const bool txActive = awdlBigTxUS && now - awdlBigTxUS < 3000000ULL;
-            const bool rxActive = awdlBigRxUS && now - awdlBigRxUS < 3000000ULL;
-            if (!txActive && !rxActive) {
-                if (awdlBound && awdlStandaloneBound) {
-                    if (!awdlBusy && !awdlBlocked && iwm_awdl_remove() == 0) {
-                        awdlReadyAt = 0;
-                        iwm_awdl_arm(1);
-                    } else {
-                        // teardown is busy/failed: keep the tick alive so the
-                        // next pass can retry instead of silently stopping.
-                        iwm_awdl_arm(250);
-                    }
-                    return;
-                }
-                awdlRealScanRequested = true;
-                awdlScanTriggerPending = true;
-                awdlScanTriggerAtUS = now;
-                // Drivers override ic->ic_newstate with iwm_newstate(), which
-                // schedules newstate_task -> iwm_scan() and starts the real
-                // firmware scan. sc_newstate is net80211's bookkeeping only and
-                // never starts a scan (SCAN->SCAN just sends a probe request).
-                com.sc_ic.ic_newstate(&com.sc_ic, IEEE80211_S_SCAN, -1);
-                // The ~3 s firmware scan runs asynchronously. Keep ticking so the
-                // listener is rebuilt (and debug state keeps publishing) when the
-                // scan completes; without this the tick dies here forever and the
-                // standalone listener never comes back after its first scan.
-                iwm_awdl_arm(250);
-                return;
-            }
-        }
-    }
+    // -itlawdlunassoc: never tear the standalone listener down for periodic
+    // background scans; those teardowns broke AirDrop discovery/transfers at
+    // about 20 s.  Complete pending WCL scan requests right away so macOS does
+    // not sit in "scanning" state; an explicit join still bypasses the hold in
+    // iwm_scan().
+    if (awdlStandaloneEnabled && !associated &&
+        !(com.sc_flags & (IWM_FLAG_SCANNING | IWM_FLAG_BGSCAN)) &&
+        com.sc_ic.ic_wcl_scan_requested && com.sc_ic.ic_state == IEEE80211_S_SCAN &&
+        com.sc_ic.ic_event_handler)
+        (*com.sc_ic.ic_event_handler)(&com.sc_ic, IEEE80211_EVT_SCAN_DONE, NULL);
 #endif
     const unsigned channel = iwm_awdl_station_channel();
     const unsigned home = awdlRocEnabled ? associated : channel;
@@ -1789,7 +1754,22 @@ void ItlIwm::iwm_awdl_tick()
             if (standalone) {
                 // No station MAC exists: put the idle station PHY on the AWDL
                 // channel and bind only the listener MAC to it.
-                if (com.sc_phyctxt[0].channel != standaloneChan) {
+                // For channel 149 with VHT80, describe the 80 MHz block
+                // (primary 149, center 5775) before updating the PHY context.
+                // ni_chan must also point at this channel first, because the
+                // PHY command computes ctrl_pos from the channel struct.
+                const bool standaloneVht80 = standaloneChan &&
+                    ieee80211_chan2ieee(&com.sc_ic, standaloneChan) == 149 &&
+                    awdlVht80 && awdlMimo2x2;
+                if (standaloneChan) {
+                    standaloneChan->ic_center_freq1 = standaloneVht80 ? 5775 : standaloneChan->ic_freq;
+                    if (com.sc_ic.ic_bss) {
+                        com.sc_ic.ic_bss->ni_chan = standaloneChan;
+                        com.sc_ic.ic_bss->ni_chw = standaloneVht80
+                            ? IEEE80211_CHAN_WIDTH_80 : IEEE80211_CHAN_WIDTH_20;
+                    }
+                }
+                if (com.sc_phyctxt[0].channel != standaloneChan || awdlVht80) {
                     awdlStandalonePhyResult = iwm_phy_ctxt_update(&com,
                         &com.sc_phyctxt[0], standaloneChan, 1, 1, 0);
                     if (awdlStandalonePhyResult) {
@@ -1799,8 +1779,6 @@ void ItlIwm::iwm_awdl_tick()
                 } else {
                     awdlStandalonePhyResult = 0;
                 }
-                if (com.sc_ic.ic_bss)
-                    com.sc_ic.ic_bss->ni_chan = standaloneChan;
                 awdlStationMac = IWM_FW_CTXT_INVALID;
                 awdlPhy = IWM_FW_CMD_ID_AND_COLOR(com.sc_phyctxt[0].id, com.sc_phyctxt[0].color);
                 awdlStandaloneBound = true;

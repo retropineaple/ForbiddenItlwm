@@ -338,7 +338,7 @@ public:
     void   iwm_awdl_tx_reset();
     int    iwm_awdl_tx_tick(struct iwm_softc *, uint8_t channel, const uint8_t *address);
     void   iwm_awdl_tx_publish();
-    void   iwm_awdl_tx_complete(struct iwm_softc *, struct iwm_tx_resp *, uint8_t index);
+    void   iwm_awdl_tx_complete(struct iwm_softc *, struct iwm_tx_resp *, uint8_t index, int qid, uint8_t staId);
     void   iwm_awdl_ba_notif(struct iwm_softc *, struct iwm_ba_notif *);
     int    iwm_awdl_tx_submit(struct iwm_softc *, mbuf_t, const uint8_t *address);
     void   iwm_awdl_roc_tx_tick(uint64_t now);
@@ -493,6 +493,7 @@ private:
         uint32_t dataFailed = 0;
         uint32_t rate = 0;
         uint32_t antenna = 0;
+        uint32_t rateFlags = 0; // last AWDL TX rate_n_flags handed to firmware
         uint32_t aggRuns = 0;   // D10: tx completions that covered more than one frame
         uint32_t aggFrames = 0; // total frames those completions covered
         uint32_t aggMax = 0;    // largest single completion run
@@ -501,6 +502,13 @@ private:
         uint32_t aggBaAcked = 0;// of those, acknowledged
         uint32_t aggBaMax = 0;  // largest txed in one BA notification
         uint32_t queueConflict = 0; // setup refused because the AP link owns the queue
+        uint32_t txGapCount = 0;    // bulk UnicastData submit-to-submit intervals (<200ms)
+        uint32_t txGapOver1ms = 0;
+        uint32_t txGapOver3ms = 0;
+        uint32_t txGapOver5ms = 0;
+        uint32_t txGapMaxUS = 0;
+        uint64_t txGapSumUS = 0;
+        uint64_t txLastSubmitUS = 0;
     } awdlTx;
 #endif
 
@@ -551,6 +559,7 @@ private:
     bool iwm_aw_sync_wait(uint64_t nowUS, uint64_t *waitUS, bool dozing = true);
     int  iwm_awdl_ba_request(struct iwm_softc *sc);
     int  iwm_awdl_ba_apply(struct iwm_softc *sc);
+    int  iwm_awdl_lq_apply(struct iwm_softc *sc);
     void iwm_aw_sync_publish();
     CTimeout *awdlTimer;
     struct task awdlTask;
@@ -583,6 +592,10 @@ private:
     // data. Needs the station MIMO_EN_MIMO2 flag; falls back to SISO MCS7 when
     // the firmware/NVM does not expose both TX chains.
     bool awdlMimo2x2 = false;
+    // VHT 80 MHz 2x2 + SGI (-itlvht80): requires an 80 MHz association and
+    // MIMO2; falls back to HT 20 MHz if the firmware rejects the station flags.
+    bool awdlVht80 = false, awdlVht80Active = false;
+    uint32_t awdlVht80Fallbacks = 0;
     // M2c probe (-itlawdliwmba): ask the peer for a Block Ack session on TID 0
     // before any data path change, so we learn whether it accepts at all.
     bool awdlBaEnabled = false, awdlBaTried = false, awdlBaAccepted = false;
@@ -594,7 +607,19 @@ private:
     uint64_t awdlBaNextTryUS = 0;
     uint32_t awdlMacIdColor = 0, awdlBaStaResult = 0;
     bool awdlBaStaApplied = false;
+    bool awdlPeerStaCreated = false, awdlAggQueueEnabled = false;
+    bool awdlBaTidChosen = false;
+    uint8_t awdlBaTidActive = 7;
+    int awdlAggQueue = IWM_FIRST_AGG_TX_QUEUE + 7;
+    uint32_t awdlAggQueueResult = 0;
     int awdlBaLastErr = 0;
+    // LLuptak PR #729 port: link-quality table + 63-frame A-MPDU limit for
+    // the AWDL monitor station (VHT80 2SS MCS9 SGI+LDPC first).
+    bool awdlLqEnabled = false, awdlLqArmed = false, awdlLqApplied = false;
+    uint32_t awdlLqResult = 0, awdlLqSends = 0, awdlLqTopRate = 0;
+    uint32_t awdlBaNotifTid = 0, awdlBaNotifSeqCtl = 0, awdlBaNotifScdSsn = 0;
+    uint32_t awdlBaNotifFlow = 0, awdlBaNotifTxed = 0, awdlBaNotifAcked = 0;
+    uint32_t awdlBaNotifBmLo = 0, awdlBaNotifBmHi = 0;
     ItlAWDL::PeerSchedule awdlAwSyncSched = {};
     uint8_t awdlAwSyncAddr[6] = {};
     uint64_t awdlAwSyncHeardUS = 0;
@@ -663,7 +688,7 @@ private:
     // TXOP bursting: with edca_txop = 0 every MPDU pays a fresh backoff/SIFS
     // round, which is why one 1500 B frame costs ~813 us at 54 Mbps. A non-zero
     // TXOP lets the firmware keep the medium across several frames.
-    unsigned awdlDataSeq = 0;
+    unsigned awdlDataSeq = 0, awdlBaSeq = 0, awdlBaStartSeq = 0;
     bool awdlTxVo = false;
     unsigned awdlTxopUS = 0;
     // 隔离实验：在已验证成功的 AWDL LISTENER 上下文上，仅把 mac_type 换成 GO。

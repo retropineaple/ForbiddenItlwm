@@ -962,32 +962,19 @@ iwm_scan(struct iwm_softc *sc)
     int err;
     
 #if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
-    // -itlawdlunassoc: with no network joined the PHY has to stay on the standalone
-    // AWDL channel so the listener can hear the peer and its own sync frames
-    // complete. Report the SCAN transition (iwm_init() waits for it) but hold
-    // the firmware scan back while a scan just ran, otherwise it yanks the
-    // radio off 149 every ~3 s and keeps RX/TX from ever making progress.
-    // iwm_awdl_tick() lets a real scan through every 20 s while the listener is
-    // idle, so Wi-Fi can still discover networks. A WCL join request bypasses the
-    // hold: the join is completed by ieee80211_end_scan() from a real scan, so a
-    // synthetic ScanDone leaves it waiting for the next periodic scan and it
-    // times out at airportd's 10 s join timer.
+    // -itlawdlunassoc: hold every non-join scan while no network is joined.
+    // The standalone listener must stay on 149 continuously: a real scan
+    // yanks the radio off channel and the old periodic teardown broke AirDrop
+    // discovery/transfers.  Report SCAN and complete pending WCL scan requests
+    // immediately so macOS does not sit in "scanning" and block AirDrop.
     if (awdlStandaloneEnabled && iwm_awdl_associated_channel() == 0 &&
-        awdlLastScanEndUS && !awdlRealScanRequested && !ic->ic_wcl_join_requested) {
-        uint64_t abs = 0, ns = 0;
-        clock_get_uptime(&abs);
-        absolutetime_to_nanoseconds(abs, &ns);
-        if (ns / 1000 - awdlLastScanEndUS < 20000000ULL) {
-            ic->ic_flags &= ~(IEEE80211_F_BGSCAN | IEEE80211_F_ASCAN);
-            ic->ic_state = IEEE80211_S_SCAN;
-            wakeupOn(&ic->ic_state);
-            // Tell WCL the scan finished right away. Leaving a WCL request
-            // pending keeps macOS in "scanning" state (blocking AWDL data and
-            // AirDrop) until its 20 s timeout.
-            if (ic->ic_wcl_scan_requested && ic->ic_event_handler)
-                (*ic->ic_event_handler)(ic, IEEE80211_EVT_SCAN_DONE, NULL);
-            return 0;
-        }
+        !awdlRealScanRequested && !ic->ic_wcl_join_requested) {
+        ic->ic_flags &= ~(IEEE80211_F_BGSCAN | IEEE80211_F_ASCAN);
+        ic->ic_state = IEEE80211_S_SCAN;
+        wakeupOn(&ic->ic_state);
+        if (ic->ic_wcl_scan_requested && ic->ic_event_handler)
+            (*ic->ic_event_handler)(ic, IEEE80211_EVT_SCAN_DONE, NULL);
+        return 0;
     }
 #endif
     
