@@ -117,19 +117,15 @@ static void noteHook(const char *key, uint32_t value) {
 // Avoids mutating shared APFS-compressed UBC pages, preventing SIGBUS on pagein under memory pressure.
 using t_getMapMin = vm_map_offset_t (*)(vm_map_t);
 using t_getTaskMap = vm_map_t (*)(task_t);
-using t_getBsdtaskInfo = proc_t (*)(task_t);
 using t_vmMapSwitchProtect = void (*)(vm_map_t, boolean_t);
 using t_vmMapReadUser = kern_return_t (*)(vm_map_t, vm_map_address_t, const void *, vm_size_t);
 using t_vmMapWriteUser = kern_return_t (*)(vm_map_t, const void *, vm_map_address_t, vm_size_t);
-using t_csprocDisableEnforcement = void (*)(proc_t);
 
 static t_getMapMin orgGetMapMin {};
 static t_getTaskMap orgGetTaskMap {};
-static t_getBsdtaskInfo orgGetBsdtaskInfo {};
 static t_vmMapSwitchProtect orgVmMapSwitchProtect {};
 static t_vmMapReadUser orgVmMapReadUser {};
 static t_vmMapWriteUser orgVmMapWriteUser {};
-static t_csprocDisableEnforcement orgCsprocDisableEnforcement {};
 static mach_vm_address_t orgTaskSetMainThreadQos {};
 
 struct PendingExec {
@@ -148,9 +144,7 @@ static bool kauthReady {};
 static bool qosHooked {};
 static bool vmSymsReady {};
 
-static void disableWxEnforcement(proc_t targetProc, vm_map_t map) {
-    if (targetProc && orgCsprocDisableEnforcement)
-        orgCsprocDisableEnforcement(targetProc);
+static void disableWxEnforcement(vm_map_t map) {
     if (orgVmMapSwitchProtect)
         orgVmMapSwitchProtect(map, FALSE);
 }
@@ -218,7 +212,7 @@ static bool patchPageForBluetoothd(uint8_t *pagePtr) {
     return modified;
 }
 
-static void onBluetoothdLoaded(proc_t targetProc, vm_map_t map) {
+static void onBluetoothdLoaded(vm_map_t map) {
     if (!map) {
         SYSLOG("btleadv", "missing vm_map for /usr/sbin/bluetoothd");
         return;
@@ -253,7 +247,7 @@ static void onBluetoothdLoaded(proc_t targetProc, vm_map_t map) {
 
             matchedPages++;
             if (!wxDisabled) {
-                disableWxEnforcement(targetProc, map);
+                disableWxEnforcement(map);
                 wxDisabled = true;
             }
 
@@ -346,8 +340,7 @@ static void taskSetMainThreadQos(task_t task, thread_t main_thread) {
         return;
 
     vm_map_t map = orgGetTaskMap(task);
-    proc_t targetProc = orgGetBsdtaskInfo(task);
-    onBluetoothdLoaded(targetProc, map);
+    onBluetoothdLoaded(map);
 }
 
 // Intel's vendor ID is also on hubs and other devices. Without the controller's product name, it
@@ -1498,14 +1491,12 @@ PluginConfiguration ADDPR(config) {
         lilu.onPatcherLoadForce([](void *, KernelPatcher &patcher) {
             orgGetMapMin = reinterpret_cast<t_getMapMin>(patcher.solveSymbol(KernelPatcher::KernelID, "_get_map_min"));
             orgGetTaskMap = reinterpret_cast<t_getTaskMap>(patcher.solveSymbol(KernelPatcher::KernelID, "_get_task_map"));
-            orgGetBsdtaskInfo = reinterpret_cast<t_getBsdtaskInfo>(patcher.solveSymbol(KernelPatcher::KernelID, "_get_bsdtask_info"));
             orgVmMapSwitchProtect = reinterpret_cast<t_vmMapSwitchProtect>(patcher.solveSymbol(KernelPatcher::KernelID, "_vm_map_switch_protect"));
             orgVmMapReadUser = reinterpret_cast<t_vmMapReadUser>(patcher.solveSymbol(KernelPatcher::KernelID, "_vm_map_read_user"));
             orgVmMapWriteUser = reinterpret_cast<t_vmMapWriteUser>(patcher.solveSymbol(KernelPatcher::KernelID, "_vm_map_write_user"));
-            orgCsprocDisableEnforcement = reinterpret_cast<t_csprocDisableEnforcement>(patcher.solveSymbol(KernelPatcher::KernelID, "_csproc_disable_enforcement"));
             patcher.clearError();
 
-            vmSymsReady = orgGetMapMin && orgGetTaskMap && orgGetBsdtaskInfo && orgVmMapReadUser && orgVmMapWriteUser;
+            vmSymsReady = orgGetMapMin && orgGetTaskMap && orgVmMapReadUser && orgVmMapWriteUser;
             if (!vmSymsReady) {
                 SYSLOG("btleadv", "failed to resolve VM symbols for COW patching");
                 return;

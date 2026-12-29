@@ -196,35 +196,19 @@ Seen on Tahoe 26.7.1 and 26.7.3 ([#62](https://github.com/retropineaple/Forbidde
 
 BlueToolFixup and BTLEAdvFixup both patch `bluetoothd`'s code in memory, in the copy macOS shares between processes. When memory runs low, macOS drops part of a block of that code and reads it again later, and its integrity check then also covers the page that is still patched, which fails. It follows memory pressure, so it shows up after hours, not at boot.
 
-This crash is fixed in 0.6.0-beta.4 (BTLEAdvFixup 0.9.4), with `-btleadv` and `BTLEAdvFixup.kext` after `BlueToolFixup.kext` in `Kernel` → `Add` (the order in [INSTALL.md](INSTALL.md)). BTLEAdvFixup then gives APFS's check the original bytes of the patched pages, BlueToolFixup's too. Check:
+BTLEAdvFixup now patches `bluetoothd` in process-private copy-on-write (COW) pages instead of modifying the shared APFS page cache or hooking APFS / code-signature validation (no APFS lookup or `-btleadvnoapfs` flag is needed). Check:
 
 ```bash
-ioreg -l -w0 | grep -E '"BTLEAdv(VerifyHook|PatchedPages|VerifyRescues|VerifyRescueFailures)"'
+ioreg -l -w0 | grep -E '"BTLEAdv(VerifyHook|PatchedPages)"'
 ```
 
-`BTLEAdvVerifyHook` should be 1. `BTLEAdvPatchedPages` counts the patched pages it knows: on 26.7.1 it's 6 once Bluetooth has been used, four from BlueToolFixup and two from BTLEAdvFixup; users on 26.7.4 and 26.7.5 see 8, and with the Instant Hotspot flags it was 11 on 26.7.1. If it stays at 2 or less, BTLEAdvFixup loads before BlueToolFixup and can't see BlueToolFixup's patches: move it after. `BTLEAdvVerifyRescues` counts reloads that would have crashed `bluetoothd`.
+`BTLEAdvVerifyHook` should be `6` when the COW patching path is active, and `BTLEAdvPatchedPages` counts the private pages patched in `bluetoothd`.
 
 Without BTLEAdvFixup (BlueToolFixup alone, with any Bluetooth card), a restart brings Bluetooth back until it happens again. More memory makes it rarer.
 
-**A second, different crash: "Code Signature Invalid"** ([#62](https://github.com/retropineaple/ForbiddenItlwm/issues/62)). Here `bluetoothd` is killed (SIGKILL, not SIGBUS) with "Code Signature Invalid", again and again, also after long uptimes. macOS checks a page's code signature again while the page still holds the patches, so its bytes don't match. BTLEAdvFixup 0.9.4 doesn't cover this. From BTLEAdvFixup 0.9.8 (0.7.0-alpha.4) such a page gets its original bytes for the check and its patches back afterwards. `ioreg -l -w0 | grep BTLEAdvVerifyRevalidations` counts these. It hasn't been reproduced on the project's hackintosh, so please report the counter after a few days of uptime.
-
 ## Kernel panic at boot with `-btleadv`, in Lilu
 
-Seen on one Sequoia 15.8.3 Mac ([#121](https://github.com/retropineaple/ForbiddenItlwm/issues/121)). The Mac panics about a second into boot, and the panic's backtrace names `as.vit9696.Lilu` and `com.retropineaple.BTLEAdvFixup` (`org.forbiddenitlwm.BTLEAdvFixup` on older releases). Removing `-btleadv` makes it boot. Lilu crashes while it looks up the APFS function BTLEAdvFixup hooks for the #62 fix. Without `keepsyms=1`, macOS frees the symbol table of its boot kexts about a second into boot, at nearly the same moment APFS loads. When APFS loads after that, the lookup reads freed memory. On the project's hackintosh, APFS loaded 84 ms before the table was freed.
-
-On 0.7.0-alpha.4 and older, add `keepsyms=1` to boot-args. The table then stays in memory and the lookup works.
-
-From 0.7.0-beta.1 (BTLEAdvFixup 0.9.9), BTLEAdvFixup finds that function when Lilu starts, before the table is freed, and no longer looks it up when APFS loads, so it works with or without `keepsyms=1`. Check:
-
-```bash
-ioreg -l -w0 | grep -E '"BTLEAdv(VerifyHook|VerifyLookup|VerifyLookupMatch)"'
-```
-
-`BTLEAdvVerifyLookup` is 1 when the early lookup found it, and `BTLEAdvVerifyHook` is 1 when the hook is in place. With `keepsyms=1`, `BTLEAdvVerifyLookupMatch` is 1 when Lilu's own lookup gives the same address. `BTLEAdvVerifyHook` 3 means the early lookup failed and, without `keepsyms=1`, the hook was left out rather than risk the crash.
-
-**BTLEAdvFixup 0.9.9 with another plugin that hooks the same APFS function** ([#121](https://github.com/retropineaple/ForbiddenItlwm/issues/121), for example a NootedRed fork). The panic says `trying to use long jump on top of slotted jump, please use routeMultipleLong`, and it happens only when the other plugin loads before BTLEAdvFixup. Move BTLEAdvFixup above that plugin in `Kernel > Add`, or use BTLEAdvFixup 0.9.8. From BTLEAdvFixup 0.9.10, with `keepsyms=1` the two hooks share the function in either order. Without `keepsyms=1`, BTLEAdvFixup leaves its hook out (`BTLEAdvVerifyHook` 4) instead of panicking. From 0.9.11 it also leaves it out, with `keepsyms=1` too, when the other plugin's hook is a kind Lilu can't share (`BTLEAdvVerifyHook` 5).
-
-If it still panics, add `-btleadvnoapfs` to boot-args (keep `-btleadv`): BTLEAdvFixup then skips that hook, and all its patches still apply. The cost is the crash in the section above: after a day or two of uptime, `bluetoothd` can crash and Bluetooth stays off until you restart. `BTLEAdvVerifyHook` is 2 with the flag. Please post the new panic in #121.
+Fixed by switching BTLEAdvFixup to process-private COW patching: it no longer looks up or hooks APFS's integrity-check function in Lilu ([#121](https://github.com/retropineaple/ForbiddenItlwm/issues/121)), so `-btleadvnoapfs` is no longer required.
 
 ## Wi-Fi is off or greyed out, and there's no `en0`
 
