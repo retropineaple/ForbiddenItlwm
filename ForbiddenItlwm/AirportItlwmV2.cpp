@@ -8,6 +8,7 @@
 
 #include "ItlCountedCopy.hpp"
 #include "AirportItlwmV2.hpp"
+#include "ItlP2PService.hpp"
 #ifdef AIRPORT_WCL
 #include <IOKit/pwr_mgt/RootDomain.h>
 #endif
@@ -5000,6 +5001,28 @@ bool AirportItlwm::startDriver(IOService *provider)
     awdlManagementInputEnabled = true;
 #endif
     registerService();
+    {
+        int p2pBootArg = 0;
+        // Wi-Fi Direct (P2P / Miracast) is opt-in: nothing is created unless -itlp2p is set.
+        if (PE_parse_boot_argn("-itlp2p", &p2pBootArg, sizeof(p2pBootArg))) {
+            auto *svc = new ItlP2PService;
+            if (svc && svc->initWithHal(fHalService)) {
+                if (svc->attach(this)) {
+                    if (svc->start(this)) {
+                        fP2PService = svc;
+                        svc->registerService();
+                    } else {
+                        svc->detach(this);
+                        svc->release();
+                    }
+                } else {
+                    svc->release();
+                }
+            } else if (svc) {
+                svc->release();
+            }
+        }
+    }
     return true;
 }
 
@@ -5014,6 +5037,12 @@ void AirportItlwm::systemWillShutdown(IOOptionBits specifier)
 
 void AirportItlwm::stop(IOService *provider)
 {
+    if (fP2PService) {
+        fP2PService->terminate();
+        fP2PService->stop(this);
+        fP2PService->detach(this);
+        OSSafeReleaseNULL(fP2PService);
+    }
 #if defined(ITL_AWDL_NATIVE)
     if (_fWorkloop) {
         _fWorkloop->runAction([](OSObject *owner, void*, void*, void*, void*) -> IOReturn {

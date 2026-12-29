@@ -77,3 +77,4 @@ ForbiddenItlwm/AWDLBuildGuard.cpp
 itl80211/openbsd/crypto/i31.c
 itl80211/openbsd/crypto/ec_p256_m31.c
 itl80211/openbsd/net80211/ieee80211_sae.c
+ForbiddenItlwm/ItlP2PService.cpp
