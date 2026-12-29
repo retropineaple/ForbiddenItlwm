@@ -108,6 +108,13 @@ static const uint8_t extendedConnectionFind2674[] = { 0x0f,0xb6,0xbd,0x5e,0xff,0
 static const uint8_t extendedConnectionReplace2674[] = { 0xbf,0x01,0x00,0x00,0x00,0x90,0x90,0xe8,0x6f,0x9d,0xcf,0xff };
 static_assert(sizeof(randomAddressFind2674) == sizeof(randomAddressReplace2674), "patch size");
 static_assert(sizeof(extendedConnectionFind2674) == sizeof(extendedConnectionReplace2674), "patch size");
+// Opt-in (-btleadvlemouse): BT::HIDProfile::getSystemSettingForMove3PPLEMSToLegacyMode() (26.7-26.7.5; 26.7.4 offset 0x672dc1).
+// Skips the Apple-controller check before honoring hid3ppLELowLatency / move3PPLEMSToLegacyModeSerial for LE mice.
+static const uint8_t lowLatencyMouseFind2674[] = {
+    0x48,0x8b,0x08, 0x48,0x89,0xc7, 0xff,0x91,0x40,0x01,0x00,0x00, 0x84,0xc0,0x74,0x5f };
+static const uint8_t lowLatencyMouseReplace2674[] = {
+    0x48,0x8b,0x08, 0x48,0x89,0xc7, 0xff,0x91,0x40,0x01,0x00,0x00, 0x84,0xc0,0x90,0x90 };
+static_assert(sizeof(lowLatencyMouseFind2674) == sizeof(lowLatencyMouseReplace2674), "patch size");
 // How many advertising sets bluetoothd uses (maxAdvHandles, copied into gNumOfAdvHandles) comes from a controller
 // query that returns 0 for chipset 0 (26.7.1: 0x100357a9c, "test r14d,r14d; je" on the chipset at +0x334). A fresh
 // bluetoothd sets up its stack while the chipset still reads 1, so it gets 4 sets. It marks the Intel controller as
@@ -558,9 +565,10 @@ static_assert(sizeof(advertisingSetsFind) == sizeof(advertisingSetsReplace), "pa
 // dupFilter ones are applied only with -btleadvnodupfilter (experimental), localKeys ones only with
 // -btleadvlocalkeys, irkList ones only with -btleadvirklist (both experimental).
 struct Patch { const uint8_t *find; const uint8_t *replace; size_t size; bool scanningOnly; bool dupFilter;
-               bool localKeys; bool irkList = false; };
+               bool localKeys; bool irkList = false; bool lowLatencyMouse = false; };
 #define BTLEADV_PATCH(f, r, scan) Patch{f, r, sizeof(f), scan, false, false}
 #define BTLEADV_IRK(f, r) Patch{f, r, sizeof(f), false, false, false, true}
+#define BTLEADV_LE_MOUSE(f, r) Patch{f, r, sizeof(f), false, false, false, false, true}
 static const Patch kPatches[] = {
     BTLEADV_PATCH(advertisingFind, advertisingReplace, false),
     BTLEADV_PATCH(randomAddressFind, randomAddressReplace, false),
@@ -576,6 +584,7 @@ static const Patch kPatches[] = {
     BTLEADV_PATCH(extendedConnectionFind2672, extendedConnectionReplace2672, false),
     BTLEADV_PATCH(randomAddressFind2674, randomAddressReplace2674, false),
     BTLEADV_PATCH(extendedConnectionFind2674, extendedConnectionReplace2674, false),
+    BTLEADV_LE_MOUSE(lowLatencyMouseFind2674, lowLatencyMouseReplace2674),
     Patch{localKeysFind, localKeysReplace, sizeof(localKeysFind), false, false, true},   // every Tahoe build
     BTLEADV_IRK(irkAddFind2671, irkAddReplace2671),
     BTLEADV_IRK(irkRemoveFind2671, irkRemoveReplace2671),
