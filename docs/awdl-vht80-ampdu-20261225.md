@@ -8,13 +8,19 @@ leave default behavior unchanged when disabled.
 - `-itlawdliwmfull` — one-shot preset enabling the full iwm AWDL stack below
   (still respects opt-out flags such as `-itlawdlnounassoc`, `-itlawdlnostep`,
   `-itlawdlnostbc`, `-itlawdlnoreorder`, `-itlawdlnoelect`, `-itlawdlnoumi`,
-  `-itlawdlnorxba`, `-itlawdlnohwpa`).
+  `-itlawdlnorxba`, `-itlawdlnohwpa`, `-itlawdlnobarefill`, `-itlawdlnocoal`).
 - `-itlawdliwm` — iwm AWDL backend.
 - `-itlawdliwm2x2` — 2x2 MIMO station flags (`-itlawdliwm2ssadv` advertises 2SS
   capabilities in AWDL sync/MI frames).
 - `-itlawdliwmba` / `-itlvht80` / `-itlv80lq` — dedicated peer STA (`sta_id 3`),
   TX Block Ack / A-MPDU aggregation, VHT 80 MHz PHY, and BA-feedback LQ rate
-  stepping (`itlawdlstep=N`, `itlawdlagg=N`, `itlawdldens=N`, `-itlv80bcc`).
+  stepping (`itlawdlstep=N`, `itlawdlagg=N`, `itlawdldens=N`, `-itlv80bcc`,
+  `-itlawdlrts`).
+- `-itlawdlbarefill` / `-itlawdlnobarefill` — completion-driven BA refill
+  (enabled by default under `-itlawdliwmfull`).
+- `itlawdlintcoal=N` / `-itlawdlnocoal` — RX/TX interrupt coalescing timeout
+  in 32 us units (defaults to `4` = 128 us when AWDL BA/full preset is active,
+  vs. hardware default `0x40` = 2048 us).
 - `-itlawdlrxba` — multi-TID receive Block Ack (up to 4 concurrent TID slots)
   with host-side RX reorder buffer.
 - `-itlawdlunassoc` — standalone AWDL without AP association (aligned with
@@ -41,18 +47,29 @@ leave default behavior unchanged when disabled.
      queue, LQ table bound to peer STA; monitor STA/queue kept for action and
      group frames).
    - Process AWDL peer-station BA notifications before `ic_state != S_RUN`,
-     start BA windows at sequence 0, and recover cleanly from peer TX DELBA.
+     start BA windows at sequence 0, and recover cleanly from peer TX DELBA
+     (with a 500 ms backoff before re-requesting ADDBA, and only while recent
+     bulk TX is active; small control frames when idle bypass `awdlAggQueue`).
+   - Completion-driven BA refill (`iwm_awdl_ba_notif()` -> `iwm_awdl_tx_pump()`,
+     refilling immediately when `ring.queued` drops below watermark) plus
+     shorter interrupt coalescing (`IWM_CSR_INT_COALESCING = 4` = 128 us) and
+     1 ms `awdlTimer` cadence during active bulk TX / hardware-paused windows.
    - Unlock default A-MPDU aggregation limit from `32` to `63` (aligned with
      `LINK_QUAL_AGG_FRAME_LIMIT_DEF`, still capped by the peer's ADDBA
      `baPeerWindow`), and tighten `awdlAggQueue` depth cap to `128` (or
      `baPeerWindow` when `<64`) to match `hal_iwx` and reduce bufferbloat.
-   - Toggle `IWM_STA_FLG_DISABLE_TX` on peer STA (`sta_id 3`) during explicit
-     foreign-channel Away windows (`-itlawdlnohwpa` opts out) with `15 ms`
-     post-Away BA grace so queued A-MPDUs stop firing into an absent peer.
+   - Foreign-channel Away drain & hardware pause: stop admitting new aggregate
+     frames `10 ms` before an explicit foreign-channel slot (`inForeignDrain()`),
+     toggle `IWM_STA_FLG_DISABLE_TX` on peer STA (`sta_id 3`) `5 ms` before
+     the slot (`-itlawdlnohwpa` opts out) with `15 ms` post-Away BA grace, and
+     extend foreign-channel / doze (`4 ms` AW, `18 ms` wait) gating to setup
+     control traffic (`rapportd` / `oneapi.resolve`).
    - LDPC-first VHT80 LQ ladder (`AWDLIwmTxRate.hpp`) aligned with `rs.cpp`
      (2 retries per primary 2SS MCS, adding 2SS MCS7..5 SGI and 2SS MCS6..4 LGI
-     steps, 1SS STBC / antenna-alternated fallbacks, and re-probe wrap back to
-     `startStep` when a 1SS step degrades).
+     steps, optional `-itlawdlrts`, 1SS STBC / antenna-alternated fallbacks,
+     2-batch post-switch settle skip, gentle linear 75%..100% efficiency ramp
+     across 65..80% ACK, and re-probe wrap back to `startStep` when a 1SS step
+     degrades).
 3. **Peer-STA Bulk Protection & Multi-TID RX Block Ack**:
    - `iwm_aw_sync_pin_peer()` protects an active bulk transfer peer (`>=500 B`
      frames within 2 s) from preemption by neighbor probes or ADDBA requests,
@@ -85,14 +102,20 @@ leave default behavior unchanged when disabled.
 | 2026-12-31, no AP, dense env (`-itlawdliwmfull`) | Mac -> iPhone 17 | 334.4 MB | **~10.0 MB/s** (~9.6 MiB/s, 33.30 s) | `Faults=0`, `TxAggBaAcked=228538/363485` (62.9%), `LqStep=6` |
 | 2026-12-31, no AP, dense env (`-itlawdliwmfull`, HW pause + agg63 + rs-aligned 2SS LQ) | Mac -> iPhone 17 | 334.5 MB | **~16.7 MB/s** (~15.94 MiB/s, 20.01 s) | `Faults=0`, `TxAggBaMax=63`, `PeerTxHwPauses/Resumes=39/39` (`Err=0`), `TxDelba=2`, `LqStep=3` (68%) |
 | 2026-12-31, no AP, dense env (`-itlawdliwmfull`, HW pause + agg63 + rs-aligned 2SS LQ) | iPhone 17 -> Mac | 334.4 MB | **~29.1 MB/s** (~27.72 MiB/s, 11.50 s) | `Faults=0`, `RxBaSeen/Answers=4/4`, `RxBaIgnored=0`, `RxReorderReleased=100%`, `ElectionPinned=48` |
+| 2026-12-31, associated AP ch149 (`-itlawdliwmfull`, + BA refill / 128 us coal / 10 ms drain / setup gate) | Mac -> iPhone 17 | 312.8 MB | **~22.4 MB/s** (21.37 MiB/s, 14.03 s) | `Faults=0`, QUIC 0 retrans, `oneapi.resolve` 6 ms, `BaEmptyWithReady=32` (0.35%), `LqStep=1` (71%) |
+| 2026-12-31, associated AP ch149 (`-itlawdliwmfull`, + BA refill / 128 us coal / 10 ms drain / setup gate) | iPhone 17 -> Mac | 319.7 MB | **~29.8 MB/s** (28.45 MiB/s, 10.46 s) | `Faults=0`, QUIC 0 retrans, RTT 18 ms |
+| 2026-12-31, no AP, dense env (`-itlawdliwmfull`, + BA refill / 128 us coal / 10 ms drain / setup gate, 5 transfers) | Mac <-> iPhone 17 | 312.8 MB x5 | TX **16.3–19.6 MB/s** (15.5–18.7 MiB/s), RX **16.5–23.6 MB/s** (15.8–22.5 MiB/s) | 7/7 total transfers succeeded, `Faults=0`, `rapportd` TCP `rxmit=0`, `BaRefillFrames=422514`, `PeerTxHwPauses/Resumes=201/201` (`Err=0`) |
 
 ## Key diagnostics (`ioreg`)
 
 - TX BA / LQ / HW Pause: `ITLAWDLIwmTxAggBaAcked`, `ITLAWDLIwmTxAggBaMax`,
-  `ITLAWDLIwmTxAggQueued`, `ITLAWDLIwmLqLastStepStats`,
-  `ITLAWDLIwmBaTxDelbaSeen`, `ITLAWDLIwmBaTxDelbaRecoveries`,
-  `ITLAWDLIwmBaPeerWindow`, `ITLAWDLIwmPeerTxHwPauses`,
-  `ITLAWDLIwmPeerTxHwResumes`, `ITLAWDLIwmPeerTxHwPauseErrors`.
+  `ITLAWDLIwmTxAggQueued`, `ITLAWDLIwmLqLastStepStats`, `ITLAWDLIwmLqRtsEnabled`,
+  `ITLAWDLIwmBaRefillEnabled`, `ITLAWDLIwmBaRefillKicks`,
+  `ITLAWDLIwmBaRefillFrames`, `ITLAWDLIwmBaEmptyWithReady`,
+  `ITLAWDLIwmIntCoalescing`, `ITLAWDLIwmBaTxDelbaSeen`,
+  `ITLAWDLIwmBaTxDelbaRecoveries`, `ITLAWDLIwmBaPeerWindow`,
+  `ITLAWDLIwmPeerTxHwPauses`, `ITLAWDLIwmPeerTxHwResumes`,
+  `ITLAWDLIwmPeerTxHwPauseErrors`.
 - RX BA / Reorder: `ITLAWDLIwmRxBaSeen`, `ITLAWDLIwmRxBaAnswers`,
   `ITLAWDLIwmRxBaIgnored`, `ITLAWDLIwmRxBaTidMask`,
   `ITLAWDLIwmRxReorderDirect`, `ITLAWDLIwmRxReorderBuffered`,

@@ -7,7 +7,7 @@
 // alternation and optional 1SS STBC, maps MPDU density microseconds to Intel
 // STA_FLG_AGG_MPDU_DENS bits, and probes across a high-to-low PHY ladder until
 // a high-ACK (>=85%) profile is found or the highest effective-goodput profile
-// is selected (with a smooth quadratic efficiency ramp across 65..80% ACK).
+// is selected (with a gentle linear efficiency ramp across 65..80% ACK).
 #include <stddef.h>
 #include <stdint.h>
 #ifdef KERNEL
@@ -236,14 +236,15 @@ inline IwmLqTableResult buildAwdlLqTable(bool vht80, bool has2ss, uint8_t txAntM
 // a profile is accepted, hysteresis (>=65% BA ACK) keeps it stable across minor
 // RF dips. If no profile reaches >=85%, after evaluating through `maxStep` it
 // settles on the profile with the highest effective goodput proxy (PHY * ACK%
-// with a smooth quadratic efficiency weight from 35% at 65% ACK to 100% at 80%
+// with a gentle linear efficiency weight from 75% at 65% ACK to 100% at 80%
 // ACK, avoiding discontinuous cliffs). If a settled step later degrades
 // below 60% ACK for two consecutive windows, it switches to a clean known step
 // or unlocks a bounded re-probe so a polluted initial probe cannot deadlock TX.
 struct TxBaRateStepper {
-    static constexpr uint32_t kMinBatches = 24;
-    static constexpr uint32_t kMinTxed = 256;
+    static constexpr uint32_t kMinBatches = 32;
+    static constexpr uint32_t kMinTxed = 768;
     static constexpr uint8_t kMinBatchTxed = 4;
+    static constexpr uint8_t kStepSettleSkipBatches = 2;
     static constexpr uint8_t kLockAckPct = 85;
     static constexpr uint8_t kHoldAckPct = 65;
     static constexpr uint8_t kSettledHoldAckPct = 60;
@@ -267,6 +268,7 @@ struct TxBaRateStepper {
     uint8_t settledBadWindows = 0;
     uint8_t reprobeHoldoff = 0;
     uint8_t reprobes = 0;
+    uint8_t settleSkipBatches = 0;
     uint32_t winBatches = 0;
     uint32_t winTxed = 0;
     uint32_t winAcked = 0;
@@ -286,13 +288,13 @@ struct TxBaRateStepper {
             return static_cast<uint32_t>(ackPct) * 1000U + phy;
         }
         // Usable (>=65%) profiles always outscore degraded (<65%) ones.
-        // Across 65..79%, smoothly ramp efficiency weight w from 35% to 100%
-        // quadratically (35 at 65%, 42 at 70%, 49 at 72%, 63 at 75%, 83 at 78%,
-        // 100 at 80%) so there is no discontinuous jump at 75%.
+        // Across 65..79%, gently ramp efficiency weight w from 75% to 100%
+        // linearly (75 at 65%, 83 at 70%, 86 at 72%, 91 at 75%, 96 at 78%,
+        // 100 at 80%) so minor dips do not over-penalize high-PHY 2SS steps.
         uint32_t w = 100U;
         if (ackPct < kFullScoreAckPct) {
             const uint32_t d = static_cast<uint32_t>(ackPct - kHoldAckPct);
-            w = 35U + (d * d * 65U) / 225U;
+            w = 75U + (d * 25U) / (kFullScoreAckPct - kHoldAckPct);
         }
         const uint32_t goodput = (phy * static_cast<uint32_t>(ackPct) * w) / 100U;
         return 100000U + goodput;
@@ -320,6 +322,7 @@ struct TxBaRateStepper {
         settledBadWindows = 0;
         reprobeHoldoff = 0;
         reprobes = 0;
+        settleSkipBatches = 0;
         clearWindow();
         lastAckPct = kUntestedPct;
         for (uint8_t i = 0; i < kIwmLqStepCount; ++i)
@@ -380,6 +383,13 @@ struct TxBaRateStepper {
         // so receive-side traffic does not corrupt TX rate selection.
         if (txed < kMinBatchTxed)
             return false;
+        // Skip the first few in-flight BA notifications right after an LQ
+        // table switch so residual batches sent at the previous rate do not
+        // pollute the new step's measurement window.
+        if (settleSkipBatches > 0) {
+            --settleSkipBatches;
+            return false;
+        }
         ++winBatches;
         winTxed += txed;
         winAcked += acked <= txed ? acked : txed;
@@ -410,6 +420,7 @@ struct TxBaRateStepper {
             if (hasBest && bestStep != currentStep && bestAckPct >= kCleanSwitchAckPct) {
                 currentStep = bestStep;
                 ++stepChanges;
+                settleSkipBatches = kStepSettleSkipBatches;
                 return true;
             }
             if (reprobes < kMaxReprobes && startStep < maxStep) {
@@ -434,6 +445,7 @@ struct TxBaRateStepper {
                 if (nextStep != currentStep) {
                     currentStep = nextStep;
                     ++stepChanges;
+                    settleSkipBatches = kStepSettleSkipBatches;
                     return true;
                 }
             } else {
@@ -453,6 +465,7 @@ struct TxBaRateStepper {
         if (currentStep < maxStep) {
             ++currentStep;
             ++stepChanges;
+            settleSkipBatches = kStepSettleSkipBatches;
             return true;
         }
         settled = true;
@@ -461,6 +474,7 @@ struct TxBaRateStepper {
         if (bestStep != currentStep) {
             currentStep = bestStep;
             ++stepChanges;
+            settleSkipBatches = kStepSettleSkipBatches;
             return true;
         }
         return false;

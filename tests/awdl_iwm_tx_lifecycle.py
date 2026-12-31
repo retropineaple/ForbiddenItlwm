@@ -226,7 +226,8 @@ public:
     unsigned awdlBaSeq = 0, awdlBaStartSeq = 0;
     bool awdlLqArmed = false, awdlLqApplied = false;
     bool awdlResyncOnSwitch = false;
-    uint64_t awdlDataPeerPinnedUS = 0, awdlAwSyncHeardUS = 0;
+    bool awdlTxNoPause = false;
+    uint64_t awdlDataPeerPinnedUS = 0, awdlAwSyncHeardUS = 0, awdlBigTxUS = 0;
     struct {
         bool knownFlag = true;
         bool known() const { return knownFlag; }
@@ -456,7 +457,7 @@ int main() {
         assert(driver.iwm_awdl_ba_tx_delba_recover(&sc) == 0);
         assert((driver.commands == std::vector<int>{Flush, IWM_ADD_STA, IWM_SCD_QUEUE_CFG, Reset}));
         assert(!driver.awdlBaAccepted && !driver.awdlBaStaApplied && !driver.awdlAggQueueEnabled);
-        assert(!driver.awdlBaTried && driver.awdlBaAttempts == 0 && driver.awdlBaNextTryUS == 0);
+        assert(!driver.awdlBaTried && driver.awdlBaAttempts == 0 && driver.awdlBaNextTryUS == g_fakeNowUS + 500000ULL);
         assert(driver.awdlBaSeq == 0 && !driver.awdlBaTxDelbaPending && driver.awdlBaTxDelbaRecoveries == 1);
         assert(driver.awdlRateStepper.windowClears == 1);
         assert(driver.awdlPeerStaCreated && driver.awdlRxBaApplied && driver.awdlRxBaBaid == 2);
@@ -509,15 +510,28 @@ int main() {
         assert(driver.iwm_awdl_ba_request(&sc) == 0);
         assert(driver.baSubmits == 0 && !driver.awdlBaTried && driver.awdlBaBlock == 4);
 
-        // Fresh unicast data / inbound ADDBA pin immediately allows ADDBA request.
+        // Fresh small-packet pin WITHOUT recent big TX must NOT send ADDBA.
         driver.awdlDataPeerPinnedUS = g_fakeNowUS - 100000ULL;
+        driver.awdlBigTxUS = 0;
+        assert(driver.iwm_awdl_ba_request(&sc) == 0);
+        assert(driver.baSubmits == 0 && !driver.awdlBaTried && driver.awdlBaBlock == 4);
+
+        // Once a recent big TX (>=500B) is recorded, ADDBA request is sent.
+        driver.awdlBigTxUS = g_fakeNowUS - 100000ULL;
         assert(driver.iwm_awdl_ba_request(&sc) == 0);
         assert(driver.baSubmits == 1 && driver.awdlBaTried && driver.awdlBaBlock == 0);
 
-        // Retry after 300 ms passes allowAwayPause=false to iwm_aw_sync_wait.
+        // Retry after 300 ms passes allowAwayPause=!awdlTxNoPause (true) to iwm_aw_sync_wait.
         g_fakeNowUS += 400000ULL;
         assert(driver.iwm_awdl_ba_request(&sc) == 0);
-        assert(driver.baSubmits == 2 && !driver.lastAwSyncWaitAllowAway);
+        assert(driver.baSubmits == 2 && driver.lastAwSyncWaitAllowAway);
+
+        // When awdlTxNoPause is true, allowAwayPause is false.
+        driver.awdlTxNoPause = true;
+        g_fakeNowUS += 400000ULL;
+        assert(driver.iwm_awdl_ba_request(&sc) == 0);
+        assert(driver.baSubmits == 3 && !driver.lastAwSyncWaitAllowAway);
+        driver.awdlTxNoPause = false;
 
         // After idle TX DELBA recovery on a live peer station (pin aged out),
         // awdlPeerStaCreated alone must NOT spam ADDBA requests in an idle loop;
@@ -526,16 +540,17 @@ int main() {
         driver.awdlPeerStaCreated = true;
         g_fakeNowUS += 400000ULL;
         assert(driver.iwm_awdl_ba_request(&sc) == 0);
-        assert(driver.baSubmits == 2 && driver.awdlBaBlock == 4);
+        assert(driver.baSubmits == 3 && driver.awdlBaBlock == 4);
 
         // Pending or active peer-STA switch also blocks ADDBA requests.
         driver.awdlDataPeerPinnedUS = g_fakeNowUS - 100000ULL;
+        driver.awdlBigTxUS = g_fakeNowUS - 100000ULL;
         driver.awdlPeerStaSwitchPending = true;
         assert(driver.iwm_awdl_ba_request(&sc) == 0);
-        assert(driver.baSubmits == 2 && driver.awdlBaBlock == 4);
+        assert(driver.baSubmits == 3 && driver.awdlBaBlock == 4);
         driver.awdlPeerStaSwitchPending = false;
         assert(driver.iwm_awdl_ba_request(&sc) == 0);
-        assert(driver.baSubmits == 3);
+        assert(driver.baSubmits == 4);
         g_fakeNowUS = 101;
     }
     {
@@ -969,17 +984,42 @@ int main() {
         assert(drv.awdlDataActivity.snapshot(peers, 4, g_submitNowUS, 2000000ULL) == 1);
         assert(memcmp(peers[0].addr, iphone, 6) == 0 && peers[0].txUS == g_submitNowUS);
 
-        // Once BA + peer STA are active for iPhone, unicast to iPhone uses
-        // agg queue + QoS header + fast HT/VHT + 2x2 MIMO antenna, while
-        // traffic to another peer stays on 24 Mbps legacy OFDM.
+        // Once BA + peer STA are active for iPhone, a small control frame
+        // (e.g. 300B oneapi.resolve) with no recent big TX and an empty agg
+        // ring MUST stay on kIwmAwdlTxQueue at 24 Mbps legacy OFDM.
         drv.awdlBaAccepted = true;
         drv.awdlBaStaApplied = true;
         drv.awdlPeerStaCreated = true;
+        drv.awdlBigTxUS = 0;
+        drv.com.txq[drv.awdlAggQueue].queued = 0;
         memcpy(drv.awdlPeerStaAddr, iphone, 6);
+        fake_mbuf ctrlIdle = makeUnicastData(iphone, self, 300);
+        assert(drv.iwm_awdl_tx_submit(&drv.com, &ctrlIdle, self) == 0);
+        assert(!drv.lastHt && !drv.lastAmpdu && drv.lastAntenna == IWM_ANT_A);
+        assert(drv.lastRateIndex == IWL_RATE_24M_INDEX && drv.lastFc0 == 0x08 && drv.lastLen == 300);
+
+        // If agg ring is non-empty, even a small frame without recent big TX
+        // stays on awdlAggQueue to preserve strict frame ordering.
+        drv.com.txq[drv.awdlAggQueue].queued = 1;
+        fake_mbuf ctrlOrdered = makeUnicastData(iphone, self, 300);
+        assert(drv.iwm_awdl_tx_submit(&drv.com, &ctrlOrdered, self) == 0);
+        assert(drv.lastHt && drv.lastAmpdu && drv.lastAntenna == IWM_ANT_AB);
+        assert(drv.lastFc0 == 0x88 && drv.lastLen == 302);
+        drv.com.txq[drv.awdlAggQueue].queued = 0;
+
+        // Sending a >=500B bulk frame immediately uses agg queue + QoS header
+        // + fast HT/VHT + 2x2 MIMO antenna and records awdlBigTxUS.
         fake_mbuf bulk = makeUnicastData(iphone, self, 1200);
         assert(drv.iwm_awdl_tx_submit(&drv.com, &bulk, self) == 0);
         assert(drv.lastHt && drv.lastAmpdu && drv.lastAntenna == IWM_ANT_AB);
         assert(drv.lastFc0 == 0x88 && drv.lastLen == 1202);
+        assert(drv.awdlBigTxUS == g_submitNowUS);
+
+        // With recent big TX (<2 s), a subsequent small frame also uses agg queue.
+        fake_mbuf ctrlActive = makeUnicastData(iphone, self, 300);
+        assert(drv.iwm_awdl_tx_submit(&drv.com, &ctrlActive, self) == 0);
+        assert(drv.lastHt && drv.lastAmpdu && drv.lastAntenna == IWM_ANT_AB);
+        assert(drv.lastFc0 == 0x88 && drv.lastLen == 302);
 
         fake_mbuf other = makeUnicastData(neighbor, self, 116);
         assert(drv.iwm_awdl_tx_submit(&drv.com, &other, self) == 0);
@@ -1095,6 +1135,285 @@ int main() {
 '''
 
 
+ba_refill_program = r'''
+#include <AWDLIwmTx.hpp>
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+
+enum {
+    IWM_TX_RING_COUNT = 256,
+    IWM_FIRST_AGG_TX_QUEUE = 10,
+    kIwmAwdlTxQueue = 16,
+    kIwmAwdlAggQueue = 17,
+    kIwmAwdlTxWindow = 192,
+    kIwmAwdlAggTxWindow = 128,
+    kIwmAwdlPeerStaId = 3,
+    kIOReturnSuccess = 0,
+    kIOReturnNotFound = -1,
+};
+
+struct fake_mbuf {
+    uint8_t bytes[128]{};
+    size_t len = 64;
+};
+using mbuf_t = fake_mbuf *;
+static void *mbuf_data(mbuf_t m) { return m->bytes; }
+static size_t mbuf_len(mbuf_t m) { return m->len; }
+static void mbuf_freem(mbuf_t) {}
+static uint16_t le16toh(uint16_t v) { return v; }
+static uint64_t le64toh(uint64_t v) { return v; }
+static unsigned IWM_AGG_SSN_TO_TXQ_IDX(unsigned ssn) { return ssn & 255; }
+static bool ieee80211_is_data(uint16_t fc) { return (fc & 0x0c) == 0x08; }
+static uint64_t g_nowUS = 500000;
+static uint64_t iwmAwdlTxUptimeUS() { return g_nowUS; }
+
+struct iwm_ba_notif {
+    uint8_t tid, txed, txed_2_done;
+    uint16_t seq_ctl, scd_ssn, scd_flow;
+    uint64_t bitmap;
+};
+struct iwm_tx_data { bool m = false; uint16_t fc = 0x0088; };
+struct iwm_tx_ring {
+    int qid = 0, cur = 0, tail = 0, queued = 0;
+    iwm_tx_data data[IWM_TX_RING_COUNT]{};
+};
+struct iwm_softc {
+    int sc_generation = 1;
+    uint8_t sc_awdl_addr[6] = {0x02, 0x11, 0x22, 0x33, 0x44, 0x55};
+    iwm_tx_ring txq[20]{};
+};
+
+struct FakeWorkLoop {
+    bool inGateFlag = true;
+    bool inGate() const { return inGateFlag; }
+};
+struct FakeController {
+    unsigned readyFrames = 0;
+    unsigned serviceCalls = 0;
+    fake_mbuf pool[256]{};
+    unsigned poolIdx = 0;
+};
+static unsigned itlAWDLTransmitQueued(FakeController *c) { return c->readyFrames; }
+static int itlAWDLBuildTransmit(FakeController *c, mbuf_t *out) {
+    if (!c->readyFrames) return kIOReturnNotFound;
+    --c->readyFrames;
+    auto &m = c->pool[c->poolIdx++ & 255];
+    memset(m.bytes, 0, sizeof(m.bytes));
+    m.bytes[0] = 0x08; // unicast data
+    m.bytes[4] = 0x72; // non-multicast dst (addr1)
+    static constexpr uint8_t kSrc[6] = {0x02, 0x11, 0x22, 0x33, 0x44, 0x55};
+    static constexpr uint8_t kBssid[6] = {0x00, 0x25, 0x00, 0xff, 0x94, 0x73};
+    static constexpr uint8_t kLlcAwdl[16] = {
+        0xaa, 0xaa, 0x03, 0x00, 0x17, 0xf2, 0x08, 0x00,
+        0x03, 0x04, 0x00, 0x00, 0x00, 0x00, 0x86, 0xdd,
+    };
+    memcpy(m.bytes + 10, kSrc, 6);        // addr2 = sc_awdl_addr
+    memcpy(m.bytes + 16, kBssid, 6);      // addr3 = AWDL BSSID
+    memcpy(m.bytes + 24, kLlcAwdl, 16);   // LLC/SNAP + AWDL outer data header
+    m.bytes[40] = 0x60;                   // IPv6 version 6 (0 payload bytes)
+    m.len = 80;
+    *out = &m;
+    return kIOReturnSuccess;
+}
+static bool itlAWDLServiceTransmit(FakeController *c) {
+    ++c->serviceCalls;
+    return c->readyFrames > 0;
+}
+
+class ItlIwm {
+public:
+    FakeWorkLoop wl{};
+    FakeController ctrl{};
+    FakeWorkLoop *getMainWorkLoop() { return &wl; }
+    FakeController *getController() { return &ctrl; }
+
+    bool dmaDetaching = false;
+    bool awdlBaEnabled = true, awdlBaAccepted = true, awdlBaStaApplied = true;
+    bool awdlPeerStaCreated = true, awdlBaTxDelbaPending = false;
+    bool awdlPeerStaSwitchPending = false, awdlPeerStaSwitching = false;
+    bool awdlPeerTxPaused = false;
+    bool awdlBaRefillEnabled = true;
+    bool awdlTxBurst64 = true;
+    bool awdlLqEnabled = true, awdlLqApplied = true, awdlLqStepEnabled = false, awdlLqUpdatePending = false;
+    bool awdlAwSyncEnabled = true;
+    int awdlAggQueue = kIwmAwdlAggQueue;
+    uint16_t awdlBaPeerWindow = 64;
+    uint32_t awdlBaNotifTid = 0, awdlBaNotifSeqCtl = 0, awdlBaNotifScdSsn = 0;
+    uint32_t awdlBaNotifFlow = 0, awdlBaNotifTxed = 0, awdlBaNotifAcked = 0;
+    uint32_t awdlBaNotifBmLo = 0, awdlBaNotifBmHi = 0;
+    uint32_t awdlLqBaSkippedAway = 0;
+    uint32_t awdlBaRefillKicks = 0, awdlBaRefillFrames = 0, awdlBaEmptyWithReady = 0;
+    uint32_t awdlAwSyncSent = 0, awdlAwSyncUnknown = 0;
+    uint64_t awdlLastCompleteUS = 0;
+    unsigned lqApplyCalls = 0;
+
+    struct {
+        bool ready = true, halted = false;
+        int generation = 1;
+        uint64_t lastProgress = 0;
+        uint32_t ok = 0, dataOK = 0, submitErrors = 0;
+        uint32_t aggBaRuns = 0, aggBaTxed = 0, aggBaAcked = 0, aggBaMax = 0;
+    } awdlTx;
+
+    struct {
+        bool known() const { return true; }
+    } awdlAwSyncSched;
+
+    struct {
+        bool awayActive = false;
+        bool foreignAway = false;
+        bool foreignDrain = false;
+        bool inForeignAway(const decltype(awdlAwSyncSched) &, uint64_t) const { return foreignAway; }
+        bool inForeignDrain(const decltype(awdlAwSyncSched) &, uint64_t) const { return foreignAway || foreignDrain; }
+        bool shouldSkipBaForAway(const decltype(awdlAwSyncSched) &, uint64_t) const { return foreignAway || awayActive; }
+    } awdlAwSyncGate;
+
+    struct {
+        bool noteBa(uint8_t, uint8_t) { return false; }
+    } awdlRateStepper;
+
+    void iwm_reset_sched(iwm_softc *, int, int, uint8_t) {}
+    void iwm_txd_done(iwm_softc *, iwm_tx_data *e) { e->m = false; }
+    void iwm_awdl_lq_apply(iwm_softc *) { ++lqApplyCalls; awdlLqApplied = true; }
+    int iwm_awdl_tx_submit(iwm_softc *sc, mbuf_t, const uint8_t *) {
+        auto &r = sc->txq[awdlAggQueue];
+        r.data[r.cur].m = true;
+        r.data[r.cur].fc = 0x0088;
+        r.cur = (r.cur + 1) % IWM_TX_RING_COUNT;
+        ++r.queued;
+        return 0;
+    }
+    unsigned iwm_awdl_tx_pump(struct iwm_softc *sc, const uint8_t *address, unsigned budget, bool allowLqInit);
+    void iwm_awdl_ba_notif(struct iwm_softc *sc, struct iwm_ba_notif *ba);
+};
+'''
+ba_refill_program += "static bool iwm_txq_advance_valid(const iwm_tx_ring *ring, int idx)\n" + body("iwm_txq_advance_valid")
+ba_refill_program += "\nunsigned ItlIwm::iwm_awdl_tx_pump(struct iwm_softc *sc, const uint8_t *address, unsigned budget, bool allowLqInit)\n" + body("iwm_awdl_tx_pump")
+ba_refill_program += "\nvoid ItlIwm::iwm_awdl_ba_notif(struct iwm_softc *sc, struct iwm_ba_notif *ba)\n" + body("iwm_awdl_ba_notif")
+ba_refill_program += r'''
+int main() {
+    auto seedRing = [](iwm_softc &sc, int q, int count) {
+        auto &r = sc.txq[q];
+        r.qid = q;
+        r.tail = 0;
+        r.cur = count;
+        r.queued = count;
+        for (int i = 0; i < count; ++i) {
+            r.data[i].m = true;
+            r.data[i].fc = 0x0088;
+        }
+    };
+    {
+        // 1) BA completion drains 63->0 with ready frames: counts EmptyWithReady,
+        // refills 64 frames immediately, calls serviceTransmit twice (>32 frames),
+        // and never calls iwm_awdl_lq_apply from interrupt context.
+        ItlIwm d;
+        iwm_softc sc;
+        seedRing(sc, d.awdlAggQueue, 63);
+        d.ctrl.readyFrames = 100;
+        d.awdlLqApplied = false; // verify allowLqInit=false skips synchronous LQ cmd
+        iwm_ba_notif ba{0, 63, 60, 0, 63, uint16_t(d.awdlAggQueue), 0};
+        d.iwm_awdl_ba_notif(&sc, &ba);
+        assert(d.awdlBaEmptyWithReady == 1);
+        assert(d.awdlBaRefillKicks == 1);
+        assert(d.awdlBaRefillFrames == 64);
+        assert(sc.txq[d.awdlAggQueue].queued == 64);
+        assert(d.ctrl.serviceCalls == 2);
+        assert(d.lqApplyCalls == 0);
+    }
+    {
+        // 2) No refill while hardware-paused or in foreign-channel Away window.
+        ItlIwm d;
+        iwm_softc sc;
+        seedRing(sc, d.awdlAggQueue, 40);
+        d.ctrl.readyFrames = 80;
+        d.awdlPeerTxPaused = true;
+        iwm_ba_notif ba{0, 40, 40, 0, 40, uint16_t(d.awdlAggQueue), 0};
+        d.iwm_awdl_ba_notif(&sc, &ba);
+        assert(d.awdlBaEmptyWithReady == 1);
+        assert(d.awdlBaRefillKicks == 0 && sc.txq[d.awdlAggQueue].queued == 0);
+
+        seedRing(sc, d.awdlAggQueue, 40);
+        d.awdlPeerTxPaused = false;
+        d.awdlAwSyncGate.foreignAway = true;
+        d.iwm_awdl_ba_notif(&sc, &ba);
+        assert(d.awdlBaRefillKicks == 0 && sc.txq[d.awdlAggQueue].queued == 0);
+    }
+    {
+        // 3a) For aggCap=128 (watermark 80), draining 120->70 triggers refill to 128.
+        ItlIwm d;
+        iwm_softc sc;
+        seedRing(sc, d.awdlAggQueue, 120);
+        d.ctrl.readyFrames = 80;
+        iwm_ba_notif ba{0, 50, 50, 0, 50, uint16_t(d.awdlAggQueue), 0};
+        d.iwm_awdl_ba_notif(&sc, &ba);
+        assert(d.awdlBaEmptyWithReady == 0);
+        assert(d.awdlBaRefillKicks == 1);
+        assert(d.awdlBaRefillFrames == 58);
+        assert(sc.txq[d.awdlAggQueue].queued == 128);
+    }
+    {
+        // 3b) For aggCap=128 (watermark 80), draining 120->90 does NOT trigger refill.
+        ItlIwm d;
+        iwm_softc sc;
+        seedRing(sc, d.awdlAggQueue, 120);
+        d.ctrl.readyFrames = 80;
+        iwm_ba_notif ba{0, 30, 30, 0, 30, uint16_t(d.awdlAggQueue), 0};
+        d.iwm_awdl_ba_notif(&sc, &ba);
+        assert(d.awdlBaEmptyWithReady == 0);
+        assert(d.awdlBaRefillKicks == 0 && sc.txq[d.awdlAggQueue].queued == 90);
+    }
+    {
+        // 3b2) Within 10 ms foreign-channel drain window, draining 120->70 does NOT refill.
+        ItlIwm d;
+        iwm_softc sc;
+        seedRing(sc, d.awdlAggQueue, 120);
+        d.ctrl.readyFrames = 80;
+        d.awdlAwSyncGate.foreignDrain = true;
+        iwm_ba_notif ba{0, 50, 50, 0, 50, uint16_t(d.awdlAggQueue), 0};
+        d.iwm_awdl_ba_notif(&sc, &ba);
+        assert(d.awdlBaEmptyWithReady == 0);
+        assert(d.awdlBaRefillKicks == 0 && sc.txq[d.awdlAggQueue].queued == 70);
+    }
+    {
+        // 3c) Small peer window (aggCap=32) still uses half-window watermark (16).
+        ItlIwm d;
+        iwm_softc sc;
+        d.awdlBaPeerWindow = 32;
+        seedRing(sc, d.awdlAggQueue, 30);
+        d.ctrl.readyFrames = 80;
+        iwm_ba_notif baNoRefill{0, 10, 10, 0, 10, uint16_t(d.awdlAggQueue), 0};
+        d.iwm_awdl_ba_notif(&sc, &baNoRefill);
+        assert(d.awdlBaEmptyWithReady == 0);
+        assert(d.awdlBaRefillKicks == 0 && sc.txq[d.awdlAggQueue].queued == 20);
+
+        seedRing(sc, d.awdlAggQueue, 30);
+        d.ctrl.readyFrames = 80;
+        iwm_ba_notif baRefill{0, 20, 20, 0, 20, uint16_t(d.awdlAggQueue), 0};
+        d.iwm_awdl_ba_notif(&sc, &baRefill);
+        assert(d.awdlBaEmptyWithReady == 0);
+        assert(d.awdlBaRefillKicks == 1);
+        assert(d.awdlBaRefillFrames == 22);
+        assert(sc.txq[d.awdlAggQueue].queued == 32);
+    }
+    {
+        // 4) Tick-path pump (allowLqInit=true) with <=32 frames calls serviceTransmit once
+        // and initializes LQ on first unicast frame.
+        ItlIwm d;
+        iwm_softc sc;
+        d.awdlLqApplied = false;
+        d.ctrl.readyFrames = 20;
+        const unsigned pushed = d.iwm_awdl_tx_pump(&sc, sc.sc_awdl_addr, 64, true);
+        assert(pushed == 20 && d.ctrl.serviceCalls == 1 && d.lqApplyCalls == 1);
+    }
+    puts("iwm AWDL BA completion-driven refill and Skywalk service pump: passed");
+    return 0;
+}
+'''
+
+
 with tempfile.TemporaryDirectory(prefix="forbiddenitlwm-iwm-tx-") as directory:
     cpp = Path(directory) / "iwm_tx_lifecycle.cpp"
     exe = Path(directory) / "iwm_tx_lifecycle"
@@ -1109,3 +1428,10 @@ with tempfile.TemporaryDirectory(prefix="forbiddenitlwm-iwm-tx-") as directory:
                     "-fsanitize=address,undefined", str(cpp2), "-o", str(exe2)],
                    check=True)
     subprocess.run([str(exe2)], check=True)
+    cpp3 = Path(directory) / "iwm_ba_refill.cpp"
+    exe3 = Path(directory) / "iwm_ba_refill"
+    cpp3.write_text(ba_refill_program)
+    subprocess.run(["xcrun", "clang++", "-std=c++14", "-I" + str(root / "include"),
+                    "-fsanitize=address,undefined", str(cpp3), "-o", str(exe3)],
+                   check=True)
+    subprocess.run([str(exe3)], check=True)

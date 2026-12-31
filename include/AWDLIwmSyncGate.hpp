@@ -12,8 +12,12 @@
 // - Cap a foreign-channel Away pause at kAwayMaxWaitUS (75 ms, enough to cross
 //   a single 65.5 ms ch 6 slot + margins). Once exhausted, stay open for the
 //   remainder of that foreign-channel run instead of sawtoothing pause/open.
-// - SendGate::Doze keeps the lightweight 8 ms wait at the start of an AW when
-//   idle (`dozing == true`) and on our channel.
+// - SendGate::Doze keeps the lightweight 18 ms wait (covering 1 AW + margin)
+//   at the start of an AW (4 ms awake window) when idle (`dozing == true`) and
+//   on our channel, matching hal_iwx iface161 setup gating.
+// - Exposes inForeignDrain() (10 ms before an explicit foreign-channel slot)
+//   so bulk TX stops feeding new frames early and in-flight A-MPDUs drain
+//   naturally before the 5 ms hardware DISABLE_TX pause.
 // - Exposes shouldSkipBaForAway() so 0% BA notifications from in-flight frames
 //   during or immediately after an explicit foreign-channel Away window do not
 //   pollute TxBaRateStepper.
@@ -22,10 +26,18 @@
 namespace ItlAWDL {
 
 struct IwmAwSyncGate {
-    static constexpr uint64_t kAwWindowUS = 2000;
-    static constexpr uint64_t kDozeMaxWaitUS = 8000;
+    static constexpr uint64_t kAwWindowUS = 4000;
+    static constexpr uint64_t kDozeMaxWaitUS = 18000;
     static constexpr uint64_t kAwayMaxWaitUS = 75000;
     static constexpr uint64_t kAwayBaGraceUS = 15000;
+    // Stop feeding new frames to the aggregate queue 10 ms before an explicit
+    // foreign-channel slot (e.g. ch 6) so in-flight A-MPDUs drain naturally
+    // before the kForeignPauseEarlyUS hardware DISABLE_TX pause.
+    static constexpr uint64_t kForeignDrainEarlyUS = 10000;
+    // Pause 5 ms before an explicit foreign-channel slot (e.g. ch 6) so any
+    // in-flight A-MPDU (up to 4 ms agg_time_limit) finishes on-channel before
+    // the peer tunes away, eliminating boundary retries and TX DELBA.
+    static constexpr uint64_t kForeignPauseEarlyUS = 5000;
 
     bool awayActive = false;
     bool awayExhausted = false;
@@ -82,9 +94,21 @@ struct IwmAwSyncGate {
         const uint32_t eaw = sched.eawAt(nowUS, &into);
         if (isForeignChannelEntry(sched, eaw))
             return true;
-        if (sched.eawUS - into <= kPeerPauseEarlyUS && isForeignChannelEntry(sched, eaw + 1))
+        if (sched.eawUS - into <= kForeignPauseEarlyUS && isForeignChannelEntry(sched, eaw + 1))
             return true;
         if (into < kPeerResumeLateUS && isForeignChannelEntry(sched, eaw - 1))
+            return true;
+        return false;
+    }
+
+    static bool inForeignDrain(const PeerSchedule &sched, uint64_t nowUS) {
+        if (!sched.known() || !sched.fresh(nowUS) || !sched.eawUS)
+            return false;
+        if (inForeignAway(sched, nowUS))
+            return true;
+        uint64_t into = 0;
+        const uint32_t eaw = sched.eawAt(nowUS, &into);
+        if (sched.eawUS - into <= kForeignDrainEarlyUS && isForeignChannelEntry(sched, eaw + 1))
             return true;
         return false;
     }
@@ -97,7 +121,7 @@ struct IwmAwSyncGate {
         if (!isForeignChannelEntry(sched, eaw)) {
             if (into < kPeerResumeLateUS && isForeignChannelEntry(sched, eaw - 1))
                 return kPeerResumeLateUS - into;
-            if (sched.eawUS - into <= kPeerPauseEarlyUS && isForeignChannelEntry(sched, eaw + 1)) {
+            if (sched.eawUS - into <= kForeignPauseEarlyUS && isForeignChannelEntry(sched, eaw + 1)) {
                 uint64_t ahead = (sched.eawUS - into) + kPeerResumeLateUS;
                 ++eaw;
                 for (unsigned k = 0; k < kPeerSeqEntries && isForeignChannelEntry(sched, eaw); ++k, ++eaw)

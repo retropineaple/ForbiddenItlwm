@@ -38,10 +38,10 @@ void testFlexibleZeroSlotsNeverPause() {
     IwmAwSyncGate gate{};
     uint64_t waitUS = 0;
 
-    // Walk across flexible 0-slots 1..7 (up to 4 ms before slot 8): never pause
+    // Walk across flexible 0-slots 1..7 (up to 6 ms before slot 8): never pause
     // and never skip BA stats.
     const uint64_t zeroStart = t0 + 1ULL * 65536ULL;
-    const uint64_t beforeSlot8 = t0 + 8ULL * 65536ULL - kPeerPauseEarlyUS - 1000;
+    const uint64_t beforeSlot8 = t0 + 8ULL * 65536ULL - IwmAwSyncGate::kForeignPauseEarlyUS - 1000;
     for (uint64_t t = zeroStart; t <= beforeSlot8; t += 4000) {
         assert(!gate.shouldWait(sched, t, &waitUS, false, true));
         assert(!gate.shouldSkipBaForAway(sched, t));
@@ -80,10 +80,10 @@ void testDataInfraIdleCrossesChannel6Cleanly() {
     assert(!gate.shouldSkipBaForAway(sched, slot7Mid));
     assert(gate.awayPauses == 0 && gate.late == 0);
 
-    // Walk across the entire slot 8 Away run (3 ms early + 65.536 ms ch 6 + 1 ms late)
-    // in 2 ms ticks (matching iwm_awdl_tick's 2 ms bulk cadence).
+    // Walk across the entire slot 8 Away run (5 ms early + 65.536 ms ch 6 + 1 ms late)
+    // in 2 ms ticks.
     const uint64_t slot8Start = t0 + 8ULL * 65536ULL;
-    const uint64_t awayBegin = slot8Start - kPeerPauseEarlyUS;
+    const uint64_t awayBegin = slot8Start - IwmAwSyncGate::kForeignPauseEarlyUS;
     const uint64_t awayEnd = slot8Start + 65536ULL + kPeerResumeLateUS;
     unsigned deferredTicks = 0;
     for (uint64_t t = awayBegin; t < awayEnd; t += 2000) {
@@ -94,7 +94,7 @@ void testDataInfraIdleCrossesChannel6Cleanly() {
         assert(gate.shouldSkipBaForAway(sched, t));
         ++deferredTicks;
     }
-    assert(deferredTicks >= 34);
+    assert(deferredTicks >= 35);
     assert(gate.awayPauses == 1);
     assert(gate.awayDefer == deferredTicks);
     assert(gate.awayForced == 0);
@@ -183,7 +183,11 @@ void testRxAndNonBulkNeverPauseAndBulkDetector() {
     assert(!gate.bulk.active && gate.bulk.changes == 2);
 }
 
-void testDozeKeeps8msCap() {
+static_assert(ItlAWDL::IwmAwSyncGate::kAwWindowUS == 4000, "kAwWindowUS must be 4000");
+static_assert(ItlAWDL::IwmAwSyncGate::kDozeMaxWaitUS == 18000, "kDozeMaxWaitUS must be 18000");
+static_assert(ItlAWDL::IwmAwSyncGate::kForeignDrainEarlyUS == 10000, "kForeignDrainEarlyUS must be 10000");
+
+void testDoze18msCapAnd4msWindow() {
     using namespace ItlAWDL;
     const uint8_t seq[16] = {
         149, 149, 149, 149, 149, 149, 149, 149,
@@ -195,13 +199,56 @@ void testDozeKeeps8msCap() {
     IwmAwSyncGate gate{};
     uint64_t waitUS = 0;
 
-    // Dozing 4 ms into AW 0 (12.384 ms left until AW 1 > 8 ms cap) -> late, no hold.
-    assert(!gate.shouldWait(sched, t0 + 4000, &waitUS, true, false));
-    assert(gate.late == 1 && gate.defer == 0);
+    // Inside the 4 ms awake window -> send immediately.
+    assert(!gate.shouldWait(sched, t0 + 3999, &waitUS, true, false));
+    assert(gate.late == 0 && gate.defer == 0);
 
-    // Dozing 10 ms into AW 0 (6.384 ms left <= 8 ms cap) -> deferred.
+    // Dozing 5 ms into AW 0 (11.384 ms left <= 18 ms cap) -> deferred instead of late.
+    assert(gate.shouldWait(sched, t0 + 5000, &waitUS, true, false));
+    assert(waitUS == 11384 && gate.defer == 1 && gate.late == 0 && gate.awayDefer == 0);
+
+    // Dozing 10 ms into AW 0 (6.384 ms left <= 18 ms cap) -> deferred.
     assert(gate.shouldWait(sched, t0 + 10000, &waitUS, true, false));
-    assert(waitUS == 6384 && gate.defer == 1 && gate.awayDefer == 0);
+    assert(waitUS == 6384 && gate.defer == 2 && gate.awayDefer == 0);
+}
+
+void testForeignDrainAndSetupAwayPause() {
+    using namespace ItlAWDL;
+    const uint8_t seq[16] = {
+        149, 0, 0, 149, 149, 149, 149, 149,
+        6,
+        0, 149, 149, 149, 149, 149, 149
+    };
+    const uint64_t t0 = 6000000ULL;
+    PeerSchedule sched = makeSchedule(seq, t0);
+    IwmAwSyncGate gate{};
+    uint64_t waitUS = 0;
+
+    const uint64_t slot8Start = t0 + 8ULL * 65536ULL;
+    // Before 10 ms drain window -> neither drain nor away.
+    assert(!gate.inForeignDrain(sched, slot8Start - 10001));
+    assert(!gate.inForeignAway(sched, slot8Start - 10001));
+
+    // Inside 5..10 ms before ch 6 -> inForeignDrain() true, inForeignAway() still false.
+    assert(gate.inForeignDrain(sched, slot8Start - 10000));
+    assert(!gate.inForeignAway(sched, slot8Start - 10000));
+    assert(gate.inForeignDrain(sched, slot8Start - 7000));
+    assert(!gate.inForeignAway(sched, slot8Start - 7000));
+
+    // Inside 5 ms before ch 6 -> both true.
+    assert(gate.inForeignDrain(sched, slot8Start - 5000));
+    assert(gate.inForeignAway(sched, slot8Start - 5000));
+
+    // Flexible 0-slots never trigger drain or setup away pause.
+    const uint64_t slot1Mid = t0 + 1ULL * 65536ULL + 2000;
+    assert(!gate.inForeignDrain(sched, slot1Mid));
+    assert(!gate.shouldWait(sched, slot1Mid, &waitUS, false, true));
+    assert(gate.awayPauses == 0);
+
+    // Non-bulk setup passing allowAwayPause=true pauses on ch 6 within kAwayMaxWaitUS.
+    assert(gate.shouldWait(sched, slot8Start + 10000, &waitUS, true, true));
+    assert(waitUS > 0 && waitUS <= IwmAwSyncGate::kAwayMaxWaitUS);
+    assert(gate.awayPauses == 1);
 }
 
 } // namespace
@@ -211,7 +258,8 @@ int main() {
     testDataInfraIdleCrossesChannel6Cleanly();
     testDoubleForeignChannelExhaustsWithoutSawtooth();
     testRxAndNonBulkNeverPauseAndBulkDetector();
-    testDozeKeeps8msCap();
+    testDoze18msCapAnd4msWindow();
+    testForeignDrainAndSetupAwayPause();
     std::puts("awdl_iwm_sync_gate: passed");
     return 0;
 }

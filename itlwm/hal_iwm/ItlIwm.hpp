@@ -598,6 +598,8 @@ private:
     int  iwm_awdl_ba_request(struct iwm_softc *sc);
     int  iwm_awdl_ba_apply(struct iwm_softc *sc);
     int  iwm_awdl_ba_tx_delba_recover(struct iwm_softc *sc);
+    unsigned iwm_awdl_tx_pump(struct iwm_softc *sc, const uint8_t *address,
+                              unsigned budget, bool allowLqInit);
     int  iwm_awdl_lq_apply(struct iwm_softc *sc, bool forceUpdate = false);
     void iwm_awdl_rate_reset();
     void iwm_awdl_election_run(struct iwm_softc *, uint64_t nowUS);
@@ -706,6 +708,9 @@ private:
     bool awdlPeerHwPauseEnabled = false;
     bool awdlPeerTxPaused = false;
     uint32_t awdlPeerTxHwPauses = 0, awdlPeerTxHwResumes = 0, awdlPeerTxHwPauseErrors = 0;
+    bool awdlBaRefillEnabled = false;
+    uint32_t awdlBaRefillKicks = 0, awdlBaRefillFrames = 0, awdlBaEmptyWithReady = 0;
+    uint8_t awdlIntCoalescing = IWM_HOST_INT_TIMEOUT_DEF;
     uint16_t awdlBaPeerWindow = 0;
     bool awdlBaTidChosen = false;
     uint8_t awdlBaTidActive = 7;
@@ -716,7 +721,7 @@ private:
     // peer station (VHT80 2SS MCS9 SGI+LDPC first, with BA-driven rate stepping).
     bool awdlLqEnabled = false, awdlLqArmed = false, awdlLqApplied = false;
     bool awdlVht80Bcc = false, awdlLqStepEnabled = true, awdlLqUpdatePending = false;
-    bool awdlLqStbcEnabled = true, awdlLqStart1ss = false;
+    bool awdlLqStbcEnabled = true, awdlLqStart1ss = false, awdlLqRtsEnabled = false;
     int awdlLqStartStep = -1;
     uint8_t awdlLqColor = 0;
     uint8_t awdlAggFrameLimit = ItlAWDL::kIwmDefaultAggFrameLimit;

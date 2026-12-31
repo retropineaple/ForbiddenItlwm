@@ -189,6 +189,14 @@ public:
     bool awdlBaEnabled = false, awdlBaAccepted = false, awdlBaStaApplied = false;
     bool awdlBaTxDelbaPending = false;
     bool awdlPeerStaCreated = false, awdlPeerStaSwitchPending = false, awdlPeerStaSwitching = false;
+    bool awdlPeerHwPauseEnabled = false, awdlPeerTxPaused = false;
+    struct {
+        struct { bool active = false; } bulk;
+    } awdlAwSyncGate;
+    struct {
+        bool knownFlag = false;
+        bool known() const { return knownFlag; }
+    } awdlAwSyncSched;
     unsigned peerStaSwitchCalls = 0;
     unsigned awdlRecovers = 0;
     struct {

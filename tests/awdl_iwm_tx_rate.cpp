@@ -134,19 +134,32 @@ void testSanitizers() {
     assert(sanitizeAggFrameLimit(64) == kIwmDefaultAggFrameLimit);
 }
 
+// Feed one full evaluation window (respecting any post-switch settle skip)
+// with batches of `txed` frames and `acked` ACKs, returning the final noteBa() result.
+bool feedWindow(ItlAWDL::TxBaRateStepper &s, uint8_t txed, uint8_t acked) {
+    while (s.settleSkipBatches > 0)
+        assert(!s.noteBa(txed, acked));
+    const unsigned batches = (ItlAWDL::TxBaRateStepper::kMinTxed + txed - 1U) / txed;
+    const unsigned count = batches > ItlAWDL::TxBaRateStepper::kMinBatches
+        ? batches : ItlAWDL::TxBaRateStepper::kMinBatches;
+    bool changed = false;
+    for (unsigned i = 0; i < count; ++i)
+        changed = s.noteBa(txed, acked);
+    return changed;
+}
+
 void testStepperHealthyStaysOnStep0() {
     ItlAWDL::TxBaRateStepper s;
     s.reset();
-    for (int i = 0; i < 72; ++i)
-        assert(!s.noteBa(16, 15)); // 93% ACK >= 85%
+    for (int w = 0; w < 3; ++w)
+        assert(!feedWindow(s, 32, 30)); // 93% ACK >= 85%
     assert(s.currentStep == 0);
     assert(s.stepChanges == 0);
     assert(s.stepAccepted);
     assert(s.stepAckPct[0] == 93);
 
     // Mild RF dip to 75% stays on accepted Step 0 (hysteresis >= 65%).
-    for (int i = 0; i < 24; ++i)
-        assert(!s.noteBa(16, 12)); // 75%
+    assert(!feedWindow(s, 32, 24)); // 75%
     assert(s.currentStep == 0);
     assert(s.stepChanges == 0);
 }
@@ -165,34 +178,32 @@ void testStepperSkipsTinyAckBatches() {
     assert(!s.hasMeasured());
 }
 
-void testStepperLocksOnClean1ssStep() {
+void testStepperLocksOnClean1ssStepAndSkipsStaleInFlightBatches() {
     ItlAWDL::TxBaRateStepper s;
     s.reset();
-    // Step 0 (2SS MCS9) gets 12% ACK -> advances to step 1 after 24 batches (384 txed).
-    bool changed = false;
-    for (int i = 0; i < 24; ++i)
-        changed = s.noteBa(16, 2);
-    assert(changed);
+    // Step 0 (2SS MCS9) gets 12% ACK -> advances to step 1 and arms settleSkipBatches.
+    assert(feedWindow(s, 32, 4));
     assert(s.currentStep == 1);
     assert(s.stepAckPct[0] == 12);
+    assert(s.settleSkipBatches == ItlAWDL::TxBaRateStepper::kStepSettleSkipBatches);
+
+    // Two residual 0% in-flight batches from the old LQ table must be ignored
+    // without polluting Step 1's winBatches/winTxed.
+    assert(!s.noteBa(32, 0));
+    assert(!s.noteBa(32, 0));
+    assert(s.settleSkipBatches == 0 && s.winBatches == 0 && s.winTxed == 0);
 
     // Step 1 (2SS MCS7) gets 18% ACK -> advances to step 2.
-    changed = false;
-    for (int i = 0; i < 24; ++i)
-        changed = s.noteBa(16, 3);
-    assert(changed);
+    assert(feedWindow(s, 32, 6));
     assert(s.currentStep == 2);
 
-    // Step 2 (1SS MCS9+STBC) gets 62% ACK (< 85% lock) -> keeps probing step 3!
-    changed = false;
-    for (int i = 0; i < 24; ++i)
-        changed = s.noteBa(16, 10);
-    assert(changed);
+    // Step 2 (2SS MCS6 LGI) gets 62% ACK (< 85% lock) -> keeps probing step 3!
+    assert(feedWindow(s, 32, 20));
     assert(s.currentStep == 3);
 
-    // Step 3 (1SS MCS8+STBC) gets 93% ACK (>= 85%) -> locks immediately!
-    for (int i = 0; i < 48; ++i)
-        assert(!s.noteBa(16, 15));
+    // Step 3 (1SS MCS9+STBC) gets 93% ACK (>= 85%) -> locks immediately!
+    assert(!feedWindow(s, 32, 30));
+    assert(!feedWindow(s, 32, 30));
     assert(s.currentStep == 3);
     assert(s.bestStep == 3);
     assert(s.stepAccepted);
@@ -205,12 +216,26 @@ void testStepperLocksOnClean1ssStep() {
 
 void testStepperPenalizesDegraded2ssVsClean1ss() {
     using ItlAWDL::TxBaRateStepper;
-    // Degraded 2SS Step 1 (650 Mbps @ 70%) must lose to clean 1SS STBC
-    // Step 6 (325 @ 80%) and Step 4 (390 @ 80%).
-    assert(TxBaRateStepper::effectiveScore(6, 80, true) >
-           TxBaRateStepper::effectiveScore(1, 70, true));
-    assert(TxBaRateStepper::effectiveScore(4, 80, true) >
-           TxBaRateStepper::effectiveScore(0, 70, true));
+    static_assert(TxBaRateStepper::kMinBatches == 32, "expected kMinBatches == 32");
+    static_assert(TxBaRateStepper::kMinTxed == 768, "expected kMinTxed == 768");
+    static_assert(TxBaRateStepper::kStepSettleSkipBatches == 2, "expected kStepSettleSkipBatches == 2");
+
+    // With the gentle linear 65..80% weight (75..100%), 2SS Step 2 (526 @ 69%)
+    // beats slower 1SS Step 6 (325 @ 75%) and Step 7 (263 @ 79% / 80%).
+    assert(TxBaRateStepper::effectiveScore(2, 69, true) >
+           TxBaRateStepper::effectiveScore(6, 75, true));
+    assert(TxBaRateStepper::effectiveScore(2, 69, true) >
+           TxBaRateStepper::effectiveScore(7, 79, true));
+    assert(TxBaRateStepper::effectiveScore(2, 69, true) >
+           TxBaRateStepper::effectiveScore(7, 80, true));
+    // Clean 1SS Step 3 (433 @ 80%) still beats borderline 2SS Step 2 (526 @ 65% / 69%),
+    // and Step 3 (433 @ 85%) still beats borderline Step 1 (650 @ 65%).
+    assert(TxBaRateStepper::effectiveScore(3, 80, true) >
+           TxBaRateStepper::effectiveScore(2, 65, true));
+    assert(TxBaRateStepper::effectiveScore(3, 80, true) >
+           TxBaRateStepper::effectiveScore(2, 69, true));
+    assert(TxBaRateStepper::effectiveScore(3, 85, true) >
+           TxBaRateStepper::effectiveScore(1, 65, true));
     // Clean 2SS Step 0 (867 @ 78%) still dominates everything.
     assert(TxBaRateStepper::effectiveScore(0, 78, true) >
            TxBaRateStepper::effectiveScore(3, 95, true));
@@ -227,41 +252,30 @@ void testStepperPenalizesDegraded2ssVsClean1ss() {
 void testStepperAllSub65PicksHighestAckAndCapsReprobes() {
     ItlAWDL::TxBaRateStepper s;
     s.reset();
-    // Reproduce real sub-65% trace [39,50,46,32,40,50,44,53] -> must pick Step 7 (53%),
+    // Reproduce real sub-65% trace [39,50,46,32,40,50,44,53] -> must pick Step 7 (56%),
     // NOT Step 1 (50% 2SS).
-    const uint8_t acks[8] = {6, 8, 7, 5, 6, 8, 7, 9}; // /16 = 37,50,43,31,37,50,43,56%
+    const uint8_t acks[8] = {12, 16, 14, 10, 12, 16, 14, 18}; // /32 = 37,50,43,31,37,50,43,56%
     for (int step = 0; step < 8; ++step) {
-        bool changed = false;
-        for (int b = 0; b < 24; ++b)
-            changed = s.noteBa(16, acks[step]);
+        const bool changed = feedWindow(s, 32, acks[step]);
         assert(step < 7 ? changed : !changed);
     }
     assert(s.settled);
     assert(s.currentStep == 7 && s.bestStep == 7);
 
     // Degrade Step 7 twice -> allows exactly 1 bounded re-probe.
-    for (int b = 0; b < 24; ++b)
-        assert(!s.noteBa(16, 7)); // 43% (1st bad window)
-    bool changed = false;
-    for (int b = 0; b < 24; ++b)
-        changed = s.noteBa(16, 7); // 43% (2nd bad window -> wraps to Step 0)
-    assert(changed && !s.settled && s.currentStep == 0 && s.reprobes == 1);
+    assert(!feedWindow(s, 32, 14)); // 43% (1st bad window)
+    assert(feedWindow(s, 32, 14));  // 43% (2nd bad window -> wraps to Step 0)
+    assert(!s.settled && s.currentStep == 0 && s.reprobes == 1);
 
-    // Re-probe finishes with Step 6 winning at 62% (10/16).
-    const uint8_t reprobeAcks[8] = {5, 6, 7, 8, 8, 9, 10, 8};
-    for (int step = 0; step < 8; ++step) {
-        bool ch = false;
-        for (int b = 0; b < 24; ++b)
-            ch = s.noteBa(16, reprobeAcks[step]);
-        assert(ch);
-    }
+    // Re-probe finishes with Step 6 winning at 62% (20/32).
+    const uint8_t reprobeAcks[8] = {10, 12, 14, 16, 16, 18, 20, 16};
+    for (int step = 0; step < 8; ++step)
+        assert(feedWindow(s, 32, reprobeAcks[step]));
     assert(s.settled && s.currentStep == 6 && s.reprobes == 1);
 
     // Even after holdoff + bad windows, reprobes stays capped at 1 (no LQ churn).
-    for (int w = 0; w < 12; ++w) {
-        for (int b = 0; b < 24; ++b)
-            assert(!s.noteBa(16, 7));
-    }
+    for (int w = 0; w < 12; ++w)
+        assert(!feedWindow(s, 32, 14));
     assert(s.settled && s.currentStep == 6 && s.reprobes == 1);
 }
 
@@ -269,48 +283,36 @@ void testStepperGoodputSettleAndDegrade() {
     ItlAWDL::TxBaRateStepper s;
     s.reset();
     // No step reaches >=85%, so all 8 steps are probed and highest effective goodput wins.
-    // Step 5 (390 @ 81%) beats Step 1 (650 @ 68%) and Step 2 (526 @ 56%).
-    const uint8_t acks[8] = {2, 11, 9, 10, 10, 13, 12, 13}; // out of 16: 12,68,56,62,62,81,75,81%
+    // With the gentle linear 65..80% weight, Step 1 (650 @ 68%) beats Step 5 (390 @ 81%).
+    const uint8_t acks[8] = {4, 22, 18, 20, 20, 26, 24, 26}; // out of 32: 12,68,56,62,62,81,75,81%
     for (int step = 0; step < 8; ++step) {
         assert(s.currentStep == step);
-        bool changed = false;
-        for (int b = 0; b < 24; ++b)
-            changed = s.noteBa(16, acks[step]);
-        assert(changed);
+        assert(feedWindow(s, 32, acks[step]));
     }
     assert(s.settled);
-    assert(s.currentStep == 5);
-    assert(s.bestStep == 5);
-    assert(s.bestAckPct == 81);
+    assert(s.currentStep == 1);
+    assert(s.bestStep == 1);
+    assert(s.bestAckPct == 68);
 
     // One dip below 60% does NOT flip immediately (2-window hysteresis).
-    for (int b = 0; b < 24; ++b)
-        assert(!s.noteBa(16, 4)); // 25%
-    assert(s.currentStep == 5 && s.settled && s.settledBadWindows == 1);
+    assert(!feedWindow(s, 32, 8)); // 25%
+    assert(s.currentStep == 1 && s.settled && s.settledBadWindows == 1);
 
     // Recovery back >= 60% resets bad window streak.
-    for (int b = 0; b < 24; ++b)
-        assert(!s.noteBa(16, 12)); // 75%
-    assert(s.currentStep == 5 && s.settled && s.settledBadWindows == 0);
+    assert(!feedWindow(s, 32, 24)); // 75%
+    assert(s.currentStep == 1 && s.settled && s.settledBadWindows == 0);
 
     // If a settled 1SS step (step 5) later degrades twice below 60% with no other
     // clean step >= 75%, re-probe wraps back to startStep (step 0) so 2SS is re-evaluated.
     ItlAWDL::TxBaRateStepper s2;
     s2.reset();
-    const uint8_t lowAll[8] = {8, 9, 9, 9, 9, 11, 9, 8}; // step 5 wins at 68% (<75%)
-    for (int step = 0; step < 8; ++step) {
-        bool ch = false;
-        for (int b = 0; b < 24; ++b)
-            ch = s2.noteBa(16, lowAll[step]);
-        assert(ch);
-    }
+    const uint8_t lowAll[8] = {16, 18, 18, 18, 18, 22, 18, 16}; // step 5 wins at 68% (<75%)
+    for (int step = 0; step < 8; ++step)
+        assert(feedWindow(s2, 32, lowAll[step]));
     assert(s2.settled && s2.currentStep == 5);
-    for (int b = 0; b < 24; ++b)
-        assert(!s2.noteBa(16, 7)); // 43% (1st bad)
-    bool reprobeChanged = false;
-    for (int b = 0; b < 24; ++b)
-        reprobeChanged = s2.noteBa(16, 7); // 43% (2nd bad -> wraps to step 0)
-    assert(reprobeChanged && !s2.settled && s2.currentStep == 0 && s2.reprobes == 1);
+    assert(!feedWindow(s2, 32, 14)); // 43% (1st bad)
+    assert(feedWindow(s2, 32, 14));  // 43% (2nd bad -> wraps to step 0)
+    assert(!s2.settled && s2.currentStep == 0 && s2.reprobes == 1);
 }
 
 void testStepperSettledRecoveryAndReprobe() {
@@ -318,87 +320,61 @@ void testStepperSettledRecoveryAndReprobe() {
     s.reset();
     // Simulate an initial probe polluted by an Away window: Step 1 wins at 68%,
     // steps 2..7 are all dragged down to 50-56% -> settles on Step 1.
-    const uint8_t polluted[8] = {5, 11, 8, 9, 8, 9, 9, 8}; // 31,68,50,56,50,56,56,50%
-    for (int step = 0; step < 8; ++step) {
-        bool changed = false;
-        for (int b = 0; b < 24; ++b)
-            changed = s.noteBa(16, polluted[step]);
-        assert(changed);
-    }
+    const uint8_t polluted[8] = {10, 22, 16, 18, 16, 18, 18, 16}; // 31,68,50,56,50,56,56,50%
+    for (int step = 0; step < 8; ++step)
+        assert(feedWindow(s, 32, polluted[step]));
     assert(s.settled && s.currentStep == 1);
 
     // Real load drops Step 1 to 43% for 2 consecutive windows -> must NOT deadlock!
-    for (int b = 0; b < 24; ++b)
-        assert(!s.noteBa(16, 7)); // 1st bad window: 43%
+    assert(!feedWindow(s, 32, 14)); // 1st bad window: 43%
     assert(s.settled && s.currentStep == 1);
 
-    bool changed = false;
-    for (int b = 0; b < 24; ++b)
-        changed = s.noteBa(16, 7); // 2nd bad window: 43% -> unlocks re-probe to Step 2!
-    assert(changed);
+    assert(feedWindow(s, 32, 14)); // 2nd bad window: 43% -> unlocks re-probe to Step 2!
     assert(!s.settled);
     assert(s.currentStep == 2);
     assert(s.reprobes == 1);
 
-    // Clean re-probe finds Step 3 (1SS MCS8+STBC) at 93% -> locks immediately!
-    changed = false;
-    for (int b = 0; b < 24; ++b)
-        changed = s.noteBa(16, 10); // Step 2: 62% -> Step 3
-    assert(changed && s.currentStep == 3);
-    for (int b = 0; b < 48; ++b)
-        assert(!s.noteBa(16, 15)); // Step 3: 93% -> locked!
+    // Clean re-probe finds Step 3 (1SS MCS9+STBC) at 93% -> locks immediately!
+    assert(feedWindow(s, 32, 20)); // Step 2: 62% -> Step 3
+    assert(s.currentStep == 3);
+    assert(!feedWindow(s, 32, 30)); // Step 3: 93% -> locked!
+    assert(!feedWindow(s, 32, 30));
     assert(s.currentStep == 3 && s.stepAccepted);
 }
 
 void testStepperSettledDirectSwitchToCleanStep() {
     ItlAWDL::TxBaRateStepper s;
     s.reset();
-    // Initial probe: Step 2 @ 81% (35073) beats Step 5 @ 81% (26325).
-    const uint8_t acks[8] = {2, 3, 13, 10, 10, 13, 10, 10};
-    for (int step = 0; step < 8; ++step) {
-        bool changed = false;
-        for (int b = 0; b < 24; ++b)
-            changed = s.noteBa(16, acks[step]);
-        assert(changed);
-    }
+    // Initial probe: Step 2 @ 81% beats Step 5 @ 81%.
+    const uint8_t acks[8] = {4, 6, 26, 20, 20, 26, 20, 20};
+    for (int step = 0; step < 8; ++step)
+        assert(feedWindow(s, 32, acks[step]));
     assert(s.settled && s.currentStep == 2);
 
     // Step 2 degrades to 43% for 2 windows -> switches directly to clean Step 5 (81% >= 75%).
-    for (int b = 0; b < 24; ++b)
-        assert(!s.noteBa(16, 7));
-    bool changed = false;
-    for (int b = 0; b < 24; ++b)
-        changed = s.noteBa(16, 7);
-    assert(changed);
+    assert(!feedWindow(s, 32, 14));
+    assert(feedWindow(s, 32, 14));
     assert(s.settled && s.currentStep == 5 && s.reprobes == 0);
 }
 
 void testStepperDegradesFromPreviouslyAcceptedStep() {
     ItlAWDL::TxBaRateStepper s;
-    s.reset(7, 2, true); // Start at step 2 (-itlawdl1ss)
+    s.reset(7, 2, true); // Start at step 2
     assert(s.currentStep == 2);
     // Initial lucky window at 93% accepts step 2.
-    for (int b = 0; b < 24; ++b)
-        assert(!s.noteBa(16, 15));
+    assert(!feedWindow(s, 32, 30));
     assert(s.stepAccepted);
 
     // Later real bulk load drops step 2 to 43% (< 65% hold): recomputes bestScore
     // so step 2's stale 93% does not poison settlement, and advances to step 3.
-    bool changed = false;
-    for (int b = 0; b < 24; ++b)
-        changed = s.noteBa(16, 7);
-    assert(changed);
+    assert(feedWindow(s, 32, 14));
     assert(s.currentStep == 3);
     assert(s.stepAckPct[2] == 43);
 
     // Probe 3..7 with step 5 at 81% (highest score) -> settles on step 5, not stale step 2.
-    const uint8_t acks[5] = {8, 8, 13, 12, 12};
-    for (int i = 0; i < 5; ++i) {
-        bool ch = false;
-        for (int b = 0; b < 24; ++b)
-            ch = s.noteBa(16, acks[i]);
-        assert(ch);
-    }
+    const uint8_t acks[5] = {16, 16, 26, 24, 24};
+    for (int i = 0; i < 5; ++i)
+        assert(feedWindow(s, 32, acks[i]));
     assert(s.settled);
     assert(s.currentStep == 5);
     assert(s.bestStep == 5);
@@ -417,10 +393,10 @@ void testStepperSmoothCurveAndRealTrace() {
     }
 
     // Real Intel 9560 trace regression: Step 1 (650 Mbps SGI @ 72%) beats
-    // Step 7 (263 Mbps LGI @ 75%), while truly clean Step 7 @ 88% still wins.
+    // Step 7 (263 Mbps LGI @ 75%), while a truly clean fast 1SS Step 3 @ 93% wins.
     assert(TxBaRateStepper::effectiveScore(1, 72, true) >
            TxBaRateStepper::effectiveScore(7, 75, true));
-    assert(TxBaRateStepper::effectiveScore(7, 88, true) >
+    assert(TxBaRateStepper::effectiveScore(3, 93, true) >
            TxBaRateStepper::effectiveScore(1, 72, true));
 
     // Full 8-step probe on real trace [63, 72, 66, 46, 54, 66, 58, 69]
@@ -430,10 +406,7 @@ void testStepperSmoothCurveAndRealTrace() {
     const uint8_t tracePct[8] = {63, 72, 66, 46, 54, 66, 58, 69};
     for (int step = 0; step < 8; ++step) {
         assert(s.currentStep == step);
-        bool changed = false;
-        for (int b = 0; b < 24; ++b)
-            changed = s.noteBa(100, tracePct[step]);
-        assert(changed);
+        assert(feedWindow(s, 100, tracePct[step]));
     }
     assert(s.settled);
     assert(s.currentStep == 1);
@@ -448,7 +421,7 @@ int main() {
     testSanitizers();
     testStepperHealthyStaysOnStep0();
     testStepperSkipsTinyAckBatches();
-    testStepperLocksOnClean1ssStep();
+    testStepperLocksOnClean1ssStepAndSkipsStaleInFlightBatches();
     testStepperPenalizesDegraded2ssVsClean1ss();
     testStepperSmoothCurveAndRealTrace();
     testStepperAllSub65PicksHighestAckAndCapsReprobes();

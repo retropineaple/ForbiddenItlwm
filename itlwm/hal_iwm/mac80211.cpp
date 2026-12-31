@@ -142,6 +142,7 @@ extern ItlAWDL::MacOSElectionChoice itlAWDLMacChoice;
 extern volatile uint32_t itlAWDLMacChoiceVersion;
 extern volatile uint32_t itlAWDLUmiPending, itlAWDLUmiGo;
 extern void itlAWDLUmiTxResult(IOEthernetController *, const uint8_t *peer, bool acked);
+extern unsigned itlAWDLTransmitQueued(IOEthernetController *);
 extern bool itlAWDLServiceTransmit(IOEthernetController *);
 #endif
 
@@ -2922,7 +2923,7 @@ iwm_awdl_ba_tx_delba_recover(struct iwm_softc *sc)
 
     awdlBaTried = false;
     awdlBaAttempts = 0;
-    awdlBaNextTryUS = 0;
+    awdlBaNextTryUS = iwmAwdlTxUptimeUS() + 500000ULL;
     awdlBaBlock = 0;
     awdlBaStatus = 0xffff;
     awdlBaPeerWindow = 0;
@@ -3143,6 +3144,8 @@ iwm_awdl_lq_apply(struct iwm_softc *sc, bool forceUpdate)
     struct iwm_lq_cmd lq{};
     lq.sta_id = kIwmAwdlPeerStaId;
     lq.flags = uint8_t(LQ_FLAG_COLOR_SET(0, LQ_FLAGS_COLOR_INC(awdlLqColor)));
+    if (awdlLqRtsEnabled)
+        lq.flags |= LQ_FLAG_USE_RTS_MSK;
     awdlLqColor = uint8_t(LQ_FLAG_COLOR_GET(lq.flags));
     lq.single_stream_ant_msk = tbl.primaryAnt ? tbl.primaryAnt : ss_ant_bits;
     lq.dual_stream_ant_msk = has_2ss ? (tx_ant & 0x3U) : ss_ant_bits;
@@ -3211,10 +3214,12 @@ iwm_awdl_ba_request(struct iwm_softc *sc)
     // -itlawdlresync is on.
     const bool baPeerActive = awdlDataPeerPinnedUS && baNowUS >= awdlDataPeerPinnedUS &&
         baNowUS - awdlDataPeerPinnedUS < 10000000ULL;
+    const bool recentBigTx = awdlBigTxUS && baNowUS >= awdlBigTxUS &&
+        baNowUS - awdlBigTxUS < 10000000ULL;
     if (awdlPeerStaSwitchPending || awdlPeerStaSwitching ||
         !iwmAwdlHasAddr(awdlAwSyncAddr) ||
-        (awdlResyncOnSwitch && !baPeerActive) ||
-        (!awdlAwSyncSched.known() && !(awdlResyncOnSwitch && !awdlBaTried && baPeerActive)))
+        (awdlResyncOnSwitch && (!baPeerActive || !recentBigTx)) ||
+        (!awdlAwSyncSched.known() && !(awdlResyncOnSwitch && !awdlBaTried && baPeerActive && recentBigTx)))
         return 0;
     // Send inside the peer's awake window; outside it the request is simply not
     // ACKed, which is what the first probe burned all its attempts on.
@@ -3222,7 +3227,7 @@ iwm_awdl_ba_request(struct iwm_softc *sc)
     uint64_t baHoldUS = 0;
     // -itlawdlresync: after a context switch or active-peer pin, the first
     // request of the fresh session must not wait on a schedule not learned yet.
-    if ((awdlBaTried || !awdlResyncOnSwitch) && iwm_aw_sync_wait(baNowUS, &baHoldUS, true, false))
+    if ((awdlBaTried || !awdlResyncOnSwitch) && iwm_aw_sync_wait(baNowUS, &baHoldUS, true, !awdlTxNoPause))
         return 0;
     awdlBaBlock = 0;
     if (!awdlBaTidChosen) {
@@ -3313,19 +3318,24 @@ iwm_awdl_tx_submit(struct iwm_softc *sc, mbuf_t packet, const uint8_t *address)
     const auto kind = ItlAWDL::classifyIwmTx(frameBytes, mbuf_len(packet), address);
     const bool matchesPeerSta = awdlPeerStaCreated && mbuf_len(packet) >= 16 &&
         memcmp(frameBytes + 4, awdlPeerStaAddr, ETHER_ADDR_LEN) == 0;
+    const uint64_t txPinNowUS = kind == ItlAWDL::IwmTxFrame::UnicastData ? iwmAwdlTxUptimeUS() : 0;
     if (kind == ItlAWDL::IwmTxFrame::UnicastData && awdlResyncOnSwitch && mbuf_len(packet) >= 16) {
-        const uint64_t txPinNowUS = iwmAwdlTxUptimeUS();
         // Do not let unanswered small discovery probes (e.g. sharingd Bonjour
         // DISCOVER TCP SYNs to nearby sleeping devices) thrash awdlAwSyncAddr.
         if (matchesPeerSta || mbuf_len(packet) >= 500 ||
             awdlDataActivity.hasRecentRx(frameBytes + 4, txPinNowUS, 5000000ULL))
             iwm_aw_sync_pin_peer(frameBytes + 4, txPinNowUS, false, mbuf_len(packet) >= 500);
     }
+    const bool recentBigTx = awdlBigTxUS && txPinNowUS >= awdlBigTxUS &&
+        txPinNowUS - awdlBigTxUS < 2000000ULL;
+    const bool smallControlWhenIdle = mbuf_len(packet) < 500 &&
+        !recentBigTx && sc->txq[awdlAggQueue].queued == 0;
     const bool useAggQueue = awdlBaEnabled && awdlBaAccepted && awdlBaStaApplied &&
         matchesPeerSta && !awdlBaTxDelbaPending &&
         !awdlPeerStaSwitchPending && !awdlPeerStaSwitching &&
         kind == ItlAWDL::IwmTxFrame::UnicastData &&
-        !mbuf_next(packet) && mbuf_len(packet) + 2 <= MCLBYTES;
+        !mbuf_next(packet) && mbuf_len(packet) + 2 <= MCLBYTES &&
+        !smallControlWhenIdle;
     auto &ring = sc->txq[useAggQueue ? awdlAggQueue : kIwmAwdlTxQueue];
     const int ringCap = useAggQueue
         ? ((awdlBaPeerWindow && awdlBaPeerWindow < 64) ? int(awdlBaPeerWindow) : kIwmAwdlAggTxWindow)
@@ -3537,6 +3547,7 @@ iwm_awdl_ba_notif(struct iwm_softc *sc, struct iwm_ba_notif *ba)
     const int next = IWM_AGG_SSN_TO_TXQ_IDX(le16toh(ba->scd_ssn));
     if (next == ring.tail || !iwm_txq_advance_valid(&ring, next))
         return;
+    unsigned reclaimed = 0;
     while (ring.tail != next) {
         const int slot = ring.tail;
         auto &entry = ring.data[slot];
@@ -3548,11 +3559,40 @@ iwm_awdl_ba_notif(struct iwm_softc *sc, struct iwm_ba_notif *ba)
         else
             ++awdlTx.ok;
         --ring.queued;
+        ++reclaimed;
         iwm_reset_sched(sc, ring.qid, slot, kIwmAwdlPeerStaId);
         iwm_txd_done(sc, &entry);
     }
     awdlTx.lastProgress = ring.queued ? iwmAwdlTxUptimeUS() : 0;
     awdlLastCompleteUS = iwmAwdlTxUptimeUS();
+
+    // Completion-driven BA refill (aligned with hal_iwx awdlCoexBaRefill):
+    // immediately refill awdlAggQueue inside the workloop gate so the firmware
+    // starts the next A-MPDU without waiting for the next awdlTimer tick.
+    // Never issues synchronous firmware commands from the RX interrupt path.
+    if (reclaimed > 0 && getMainWorkLoop() && getMainWorkLoop()->inGate() &&
+        awdlTx.ready && !awdlTx.halted && awdlTx.generation == sc->sc_generation &&
+        !dmaDetaching && awdlBaAccepted && awdlBaStaApplied && awdlPeerStaCreated &&
+        !awdlBaTxDelbaPending && !awdlPeerStaSwitchPending && !awdlPeerStaSwitching) {
+        if (ring.queued == 0 && itlAWDLTransmitQueued(getController()) > 0)
+            ++awdlBaEmptyWithReady;
+        const int aggCap = (awdlBaPeerWindow && awdlBaPeerWindow < 64)
+            ? int(awdlBaPeerWindow) : kIwmAwdlAggTxWindow;
+        const int refillWatermark = aggCap > 64 ? aggCap - 48 : (aggCap + 1) / 2;
+        const bool awayNow = awdlAwSyncEnabled &&
+            (awdlAwSyncGate.awayActive ||
+             awdlAwSyncGate.inForeignDrain(awdlAwSyncSched, baNowUS));
+        if (awdlBaRefillEnabled && !awdlPeerTxPaused && !awayNow &&
+            ring.queued < refillWatermark &&
+            itlAWDLTransmitQueued(getController()) > 0) {
+            const unsigned txBudget = awdlTxBurst64 ? 64 : 32;
+            const unsigned pushed = iwm_awdl_tx_pump(sc, sc->sc_awdl_addr, txBudget, false);
+            if (pushed > 0) {
+                ++awdlBaRefillKicks;
+                awdlBaRefillFrames += pushed;
+            }
+        }
+    }
 }
 
 void ItlIwm::
@@ -3913,6 +3953,51 @@ iwm_awdl_peer_tx_pause_step(struct iwm_softc *sc, bool wantPause)
     }
 }
 
+unsigned ItlIwm::
+iwm_awdl_tx_pump(struct iwm_softc *sc, const uint8_t *address, unsigned budget, bool allowLqInit)
+{
+    auto &ring = sc->txq[kIwmAwdlTxQueue];
+    auto &aggRing = sc->txq[awdlAggQueue];
+    const auto queuedTotal = [&] { return ring.queued + aggRing.queued; };
+    const int aggCap = (awdlBaPeerWindow && awdlBaPeerWindow < 64)
+        ? int(awdlBaPeerWindow) : kIwmAwdlAggTxWindow;
+    const bool aggReady = awdlBaEnabled && awdlBaAccepted && awdlBaStaApplied &&
+        awdlPeerStaCreated && !awdlBaTxDelbaPending &&
+        !awdlPeerStaSwitchPending && !awdlPeerStaSwitching;
+    unsigned submitted = 0;
+    for (unsigned sent = 0; sent < budget && queuedTotal() < kIwmAwdlTxWindow &&
+         (!aggReady || aggRing.queued < aggCap); ++sent) {
+        mbuf_t packet = nullptr;
+        const auto built = itlAWDLBuildTransmit(getController(), &packet);
+        if (built != kIOReturnSuccess || !packet) {
+            if (packet)
+                mbuf_freem(packet);
+            break;
+        }
+        if (allowLqInit && awdlLqEnabled && awdlBaStaApplied && !awdlLqApplied &&
+            ItlAWDL::classifyIwmTx(static_cast<const uint8_t *>(mbuf_data(packet)),
+                                   mbuf_len(packet), address) == ItlAWDL::IwmTxFrame::UnicastData)
+            iwm_awdl_lq_apply(sc);
+        if (iwm_awdl_tx_submit(sc, packet, address)) {
+            ++awdlTx.submitErrors;
+        } else {
+            ++submitted;
+            if (awdlAwSyncEnabled) {
+                ++awdlAwSyncSent;
+                if (!awdlAwSyncSched.known())
+                    ++awdlAwSyncUnknown;
+            }
+        }
+    }
+    // ItlAWDLInterface::serviceTransmit() returns at most 32 completed Skywalk
+    // descriptors per call; drain twice when >32 frames were popped so Skywalk
+    // completion recycling never caps 64-frame bursts.
+    const unsigned servicePasses = submitted > 32 ? 2U : 1U;
+    for (unsigned pass = 0; pass < servicePasses; ++pass)
+        (void)itlAWDLServiceTransmit(getController());
+    return submitted;
+}
+
 int ItlIwm::
 iwm_awdl_tx_tick(struct iwm_softc *sc, uint8_t channel, const uint8_t *address)
 {
@@ -4006,51 +4091,33 @@ iwm_awdl_tx_tick(struct iwm_softc *sc, uint8_t channel, const uint8_t *address)
     // when the peer is not streaming large data frames to us (never delay
     // RX-side QUIC ACKs or connection setup).
     // Pause on explicit foreign-channel slots (e.g. single 65 ms ch 6 slot)
-    // during sustained bulk TX or active bulk RX so trailing QUIC ACKs are not
-    // fired at a peer that already switched to ch 6.
+    // even during setup (aligning with hal_iwx iface161) so rapportd TCP
+    // control frames are not fired at a peer that already switched to ch 6;
+    // hardware IWM_STA_FLG_DISABLE_TX remains gated on awdlAggQueueEnabled.
     const bool bulkTx = awdlAwSyncGate.noteBulkTx(now, awdlTx.bigData) &&
         awdlBigTxUS && now >= awdlBigTxUS && now - awdlBigTxUS < 500000ULL;
     const bool recentBigRx = awdlBigRxUS && now >= awdlBigRxUS &&
         now - awdlBigRxUS < 500000ULL;
-    const bool allowAwayPause = !awdlTxNoPause && (bulkTx || recentBigRx);
+    const bool allowAwayPause = !awdlTxNoPause;
+    const bool recentPeerRx = iwmAwdlHasAddr(awdlAwSyncAddr) &&
+        awdlDataActivity.hasRecentRx(awdlAwSyncAddr, now, 100000ULL);
+    const bool peerDozing = !bulkTx && !recentBigRx && !recentPeerRx &&
+        awdlAwSyncSched.presentEntries() <= ItlAWDL::kPeerDozeMaxEntries;
     uint64_t holdUS = 0;
-    const bool held = iwm_aw_sync_wait(now, &holdUS, !dataActive, allowAwayPause);
+    const bool held = iwm_aw_sync_wait(now, &holdUS, peerDozing, allowAwayPause);
     iwm_awdl_peer_tx_pause_step(sc, held && awdlAwSyncGate.awayActive);
     if (held || awdlPeerTxPaused)
         return 0;
+    if (awdlBaAccepted && awdlBaStaApplied && awdlAggQueueEnabled && (bulkTx || aggRing.queued > 0) &&
+        awdlAwSyncEnabled && awdlAwSyncGate.inForeignDrain(awdlAwSyncSched, now))
+        return 0;
 
-    // D8: push up to 32 frames per 2 ms tick so the firmware always has a batch
+    // D8: push up to 32 frames per tick so the firmware always has a batch
     // waiting when it starts an A-MPDU (AGG_START).
-    // -itlawdltx64: 64 frames per 2 ms tick lifts the submission ceiling from
-    // ~24 MB/s to ~47 MB/s while keeping the 2 ms feedback cadence.
+    // -itlawdltx64: 64 frames per tick lifts the submission ceiling while
+    // BA completion-driven refill feeds the queue continuously.
     const unsigned txBudget = awdlTxBurst64 ? 64 : 32;
-    const int aggCap = (awdlBaPeerWindow && awdlBaPeerWindow < 64)
-        ? int(awdlBaPeerWindow) : kIwmAwdlAggTxWindow;
-    const bool aggReady = awdlBaEnabled && awdlBaAccepted && awdlBaStaApplied &&
-        awdlPeerStaCreated && !awdlBaTxDelbaPending &&
-        !awdlPeerStaSwitchPending && !awdlPeerStaSwitching;
-    for (unsigned sent = 0; sent < txBudget && queuedTotal() < kIwmAwdlTxWindow &&
-         (!aggReady || aggRing.queued < aggCap); ++sent) {
-        mbuf_t packet = nullptr;
-        const auto built = itlAWDLBuildTransmit(getController(), &packet);
-        if (built != kIOReturnSuccess || !packet) {
-            if (packet)
-                mbuf_freem(packet);
-            break;
-        }
-        if (awdlLqEnabled && awdlBaStaApplied && !awdlLqApplied &&
-            ItlAWDL::classifyIwmTx(static_cast<const uint8_t *>(mbuf_data(packet)),
-                                   mbuf_len(packet), address) == ItlAWDL::IwmTxFrame::UnicastData)
-            iwm_awdl_lq_apply(sc);
-        if (iwm_awdl_tx_submit(sc, packet, address))
-            ++awdlTx.submitErrors;
-        else if (awdlAwSyncEnabled) {
-            ++awdlAwSyncSent;
-            if (!awdlAwSyncSched.known())
-                ++awdlAwSyncUnknown;
-        }
-    }
-    (void)itlAWDLServiceTransmit(getController());
+    (void)iwm_awdl_tx_pump(sc, address, txBudget, true);
     return 0;
 }
 
@@ -4177,6 +4244,12 @@ iwm_awdl_tx_publish()
     root->setProperty("ITLAWDLIwmPeerTxHwPauses", awdlPeerTxHwPauses, 32);
     root->setProperty("ITLAWDLIwmPeerTxHwResumes", awdlPeerTxHwResumes, 32);
     root->setProperty("ITLAWDLIwmPeerTxHwPauseErrors", awdlPeerTxHwPauseErrors, 32);
+    root->setProperty("ITLAWDLIwmBaRefillEnabled", awdlBaRefillEnabled);
+    root->setProperty("ITLAWDLIwmBaRefillKicks", awdlBaRefillKicks, 32);
+    root->setProperty("ITLAWDLIwmBaRefillFrames", awdlBaRefillFrames, 32);
+    root->setProperty("ITLAWDLIwmBaEmptyWithReady", awdlBaEmptyWithReady, 32);
+    root->setProperty("ITLAWDLIwmIntCoalescing", uint32_t(awdlIntCoalescing), 32);
+    root->setProperty("ITLAWDLIwmLqRtsEnabled", awdlLqRtsEnabled);
     root->setProperty("ITLAWDLIwmBaPeerWindow", uint32_t(awdlBaPeerWindow), 32);
     if (awdlPeerStaCreated) {
         char peerStaStr[20] = {};

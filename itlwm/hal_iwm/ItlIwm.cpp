@@ -260,6 +260,8 @@ attach(IOPCIDevice *device)
                 !PE_parse_boot_argn("-itlawdlnostbc", &argument, sizeof(argument));
             awdlLqStart1ss = awdlLqEnabled &&
                 PE_parse_boot_argn("-itlawdl1ss", &argument, sizeof(argument));
+            awdlLqRtsEnabled = awdlLqEnabled &&
+                PE_parse_boot_argn("-itlawdlrts", &argument, sizeof(argument));
             int stepValue = -1;
             if (awdlLqEnabled &&
                 PE_parse_boot_argn("itlawdlstep", &stepValue, sizeof(stepValue)) &&
@@ -289,6 +291,24 @@ attach(IOPCIDevice *device)
                 PE_parse_boot_argn("-itlawdlnopaus", &argument, sizeof(argument));
             awdlPeerHwPauseEnabled = awdlAwSyncEnabled && !awdlTxNoPause &&
                 !PE_parse_boot_argn("-itlawdlnohwpa", &argument, sizeof(argument));
+            /* Completion-driven BA refill (aligned with hal_iwx -itlawdlcoexbarefill):
+             * refill awdlAggQueue immediately when BA_NOTIF reclaims slots instead
+             * of waiting for the next awdlTimer tick. -itlawdlnobarefill opts out. */
+            awdlBaRefillEnabled = awdlBaEnabled &&
+                (awdlFullPreset || PE_parse_boot_argn("-itlawdlbarefill", &argument, sizeof(argument))) &&
+                !PE_parse_boot_argn("-itlawdlnobarefill", &argument, sizeof(argument));
+            /* Shorter interrupt coalescing (aligned with hal_iwx itlawdlintcoal=4,
+             * 4 * 32 us = 128 us vs default 0x40 = 2048 us) so BA notifications and
+             * inbound QUIC ACKs reach the host promptly. -itlawdlnocoal keeps 0x40. */
+            awdlIntCoalescing = IWM_HOST_INT_TIMEOUT_DEF;
+            if (awdlTxEnabled && (awdlFullPreset || awdlBaEnabled) &&
+                !PE_parse_boot_argn("-itlawdlnocoal", &argument, sizeof(argument)))
+                awdlIntCoalescing = 4;
+            int coalValue = -1;
+            if (awdlEnabled &&
+                PE_parse_boot_argn("itlawdlintcoal", &coalValue, sizeof(coalValue)) &&
+                coalValue >= IWM_HOST_INT_TIMEOUT_MIN && coalValue <= IWM_HOST_INT_TIMEOUT_MAX)
+                awdlIntCoalescing = uint8_t(coalValue);
             /* Stall recovery: off by default. l3qua confirmed on the AC 9461 that it breaks
              * AirDrop and that removing it restores transfers, so it is now opt-in via
              * -itlawdliwmstallrec instead of opt-out. */
@@ -341,6 +361,7 @@ attach(IOPCIDevice *device)
             awdlLqBaSkippedAway = 0;
             awdlPeerTxPaused = false;
             awdlPeerTxHwPauses = awdlPeerTxHwResumes = awdlPeerTxHwPauseErrors = 0;
+            awdlBaRefillKicks = awdlBaRefillFrames = awdlBaEmptyWithReady = 0;
             awdlBaPeerWindow = 0;
             awdlBaTxDelbaPending = false;
             awdlBaTxDelbaRecoveries = 0;
@@ -2275,6 +2296,13 @@ void ItlIwm::iwm_awdl_tick()
         // directions idle, so keep the cadence at 2 ms.
         if (lastData && iwm_awdl_now_us() - lastData < 10000000)
             delay = 2;
+        // Align with hal_iwx peer-pause cadence: tick at 1 ms during active
+        // bulk TX or while hardware-paused so DISABLE_TX pause/resume hits the
+        // peer's channel-switch boundary cleanly (ring depth remains hard-capped
+        // at aggCap <= 128 so 1 ms cannot flood the firmware queue).
+        if (awdlPeerHwPauseEnabled &&
+            (awdlPeerTxPaused || (awdlAwSyncGate.bulk.active && awdlAwSyncSched.known())))
+            delay = 1;
     }
     const bool waitingForVisit = awdlRocTxEnabled ? awdlRocTx.planInitialized && awdlRocNext != UINT64_MAX :
         awdlRocEnabled && awdlRocVisits < ItlIwmAWDL::rocMaxVisits && awdlRocNext != 0;
