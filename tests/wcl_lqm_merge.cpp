@@ -35,5 +35,12 @@ int main() {
     update = {};
     AirportWCL::setBeaconRadio(update, -50, -120);
     assert(update.noiseValid && update.noise == -120 && update.snr == 70);
-    puts("WCL stop reset and measured SNR/noise: passed");
+
+    update = {};
+    AirportWCL::setReceivedFrames(update, 120, 120); // quiet link: RSSI-only update
+    assert(!update.rxFrames && !update.snapshotValid && !update.countersValid);
+    AirportWCL::setReceivedFrames(update, 150, 120);
+    assert(update.rxFrames == 30 && update.snapshotValid && update.countersValid);
+    assert(bytes[0x24] == 30 && !update.beaconValid && !update.receivedDelta);
+    puts("WCL stop reset, measured SNR/noise and received frames: passed");
 }

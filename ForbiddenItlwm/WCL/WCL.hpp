@@ -107,7 +107,8 @@ struct LqmBeaconUpdate {
     uint8_t noiseValid;                          // 0x0e
     uint8_t reservedPad;
     int16_t noise;                               // 0x10
-    uint8_t prefix[0x28 - 0x12];                 // includes unused CCA
+    uint8_t prefix[0x24 - 0x12];                 // includes unused CCA
+    uint32_t rxFrames;                           // 0x24
     uint32_t receivedDelta;
     uint32_t scheduledDelta;
     uint8_t beaconValid;
@@ -121,6 +122,7 @@ static_assert(offsetof(LqmBeaconUpdate, snrValid) == 0x0b, "WCL SNR valid offset
 static_assert(offsetof(LqmBeaconUpdate, snr) == 0x0c, "WCL SNR offset");
 static_assert(offsetof(LqmBeaconUpdate, noiseValid) == 0x0e, "WCL noise valid offset");
 static_assert(offsetof(LqmBeaconUpdate, noise) == 0x10, "WCL noise offset");
+static_assert(offsetof(LqmBeaconUpdate, rxFrames) == 0x24, "WCL received frames offset");
 static_assert(offsetof(LqmBeaconUpdate, receivedDelta) == 0x28, "WCL beacon delta offset");
 static_assert(offsetof(LqmBeaconUpdate, rssi) == 4, "WCL LQM RSSI offset");
 static_assert(offsetof(LqmBeaconUpdate, beaconValid) == 0x30, "WCL beacon valid offset");
@@ -133,6 +135,16 @@ inline bool makeBeaconUpdate(uint32_t receivedDelta, LqmBeaconUpdate &out)
     out.receivedDelta = receivedDelta;
     out.beaconValid = out.snapshotValid = out.countersValid = 1;
     return true;
+}
+
+// WCLNetManager::assocTimerAction leaves the network ("missed beacons timeout") after a minute in which
+// no update named a beacon or a received frame. Names the frames received since the last posted update;
+// with none, the flags stay clear and the update carries the RSSI only.
+inline void setReceivedFrames(LqmBeaconUpdate &out, uint64_t total, uint64_t posted) {
+    if (total <= posted)
+        return;
+    out.rxFrames = uint32_t(total - posted);
+    out.snapshotValid = out.countersValid = 1;
 }
 
 inline void setBeaconRadio(LqmBeaconUpdate &out, int32_t rssi, int16_t noise) {
