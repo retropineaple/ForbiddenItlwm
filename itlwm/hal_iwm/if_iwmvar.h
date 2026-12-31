@@ -517,7 +517,7 @@ struct iwm_ba_task_data {
 #if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
 struct iwm_awdl_rx_state {
     ItlAWDL::IwmRxPeers peers;
-    uint32_t listener_context_frames, listener_non_awdl_data;
+    uint32_t listener_context_frames, listener_non_awdl_data, listener_non_awdl_mgmt;
     uint32_t action, action_forwarded, action_refused, zero_pad_trimmed;
     uint32_t action_parse_not_awdl, action_parse_unsupported, action_parse_malformed;
     uint32_t action_station_passthrough;

@@ -2034,6 +2034,8 @@ struct iwm_agn_scd_bc_tbl {
 
 #define IWM_REPLY_RX_PHY_CMD    0xc0
 #define IWM_REPLY_RX_MPDU_CMD    0xc1
+#define IWM_BAR_FRAME_RELEASE    0xc2
+#define IWM_FRAME_RELEASE        0xc3
 #define IWM_BA_NOTIF        0xc5
 
 /* Location Aware Regulatory */
@@ -3387,6 +3389,25 @@ struct iwm_rx_mpdu_desc_v1 {
 #define IWM_RX_MPDU_REORDER_BAID_MASK          0x7f000000
 #define IWM_RX_MPDU_REORDER_BAID_SHIFT         24
 #define IWM_RX_MPDU_REORDER_BA_OLD_SN          0x80000000
+
+struct iwm_frame_release {
+    uint8_t baid;
+    uint8_t reserved;
+    uint16_t nssn;
+} __packed;
+
+#define IWM_BAR_FRAME_RELEASE_TID_MASK         0x0000000f
+#define IWM_BAR_FRAME_RELEASE_STA_MASK         0x000001f0
+#define IWM_BAR_FRAME_RELEASE_STA_SHIFT        4
+#define IWM_BAR_FRAME_RELEASE_NSSN_MASK        0x00000fff
+#define IWM_BAR_FRAME_RELEASE_SN_MASK          0x00fff000
+#define IWM_BAR_FRAME_RELEASE_BAID_MASK        0x3f000000
+#define IWM_BAR_FRAME_RELEASE_BAID_SHIFT       24
+
+struct iwm_bar_frame_release {
+    uint32_t sta_tid;
+    uint32_t ba_info;
+} __packed;
 
 struct iwm_rx_mpdu_desc {
     uint16_t mpdu_len;

@@ -46,7 +46,7 @@ public:
     bool hasMasterIndication() const { return masterIndicationLength != 0; }
     // -itlawdlumi: macOS's one-shot unicast MI (setAWDL_OOB_REQUEST), taken once by the sync builder.
     bool takeUnicastMI(uint8_t *output, size_t capacity, size_t *written, uint8_t peer[6], uint64_t nowUS,
-                       const uint8_t *execSlots = nullptr);
+                       const uint8_t *execSlots = nullptr, uint8_t iwmChannel = 0);
     void noteUnicastMISent();
     // The chip's TX status for each unicast MI (APPLE80211 data-path event 0x45, IO80211AWDLPeerManager::
     // processUnicastAfStatus): peer address at +0, TX status at +6 (0 = acked). IO80211 waits up to 3 s for it before an RTG

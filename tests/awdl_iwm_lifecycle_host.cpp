@@ -39,10 +39,10 @@ struct Gate {
     }
     void commandWakeup(void *) {}
 };
-struct ieee80211_channel { uint16_t ic_freq = 0; uint32_t ic_flags = 0; };
+struct ieee80211_channel { uint16_t ic_freq = 0; uint32_t ic_flags = 0; uint32_t ic_center_freq1 = 0; unsigned number = 0; };
 struct iwm_phy_ctxt { uint16_t id = 0; uint16_t color = 0; uint32_t ref = 0; ieee80211_channel *channel = nullptr; };
 struct Phy { unsigned id = 0, color = 3; };
-struct iwm_node { Phy *in_phyctxt = nullptr; unsigned in_id = 0, in_color = 1; ieee80211_channel *ni_chan = nullptr; };
+struct iwm_node { Phy *in_phyctxt = nullptr; unsigned in_id = 0, in_color = 1; ieee80211_channel *ni_chan = nullptr; unsigned ni_chw = 0; };
 struct task {};
 struct taskq { unsigned count = 0; };
 static taskq systemQueue;
@@ -52,8 +52,12 @@ static void task_del(taskq *queue, task *) { queue->count = 0; }
 static void timeout_del(unsigned *timer) { *timer = 0; }
 static uint64_t fakeTime;
 static bool verified;
+enum : unsigned { IEEE80211_CHAN_WIDTH_20 = 1, IEEE80211_CHAN_WIDTH_80 = 5 };
+template <typename IC> static unsigned ieee80211_chan2ieee(IC *, ieee80211_channel *c) { return c ? c->number : 0; }
 static uint64_t iwm_awdl_now_us() { return fakeTime; }
 static bool itlAWDLBuildVerified() { return verified; }
+// Matches the constant in ItlIwm.cpp (iwx's kAwdlUnassocIdleSettleUS).
+static constexpr uint64_t kAwdlUnassocIdleSettleUS = 500000ULL;
 
 struct iwm_softc {
     struct {
@@ -61,6 +65,10 @@ struct iwm_softc {
         uint8_t ic_myaddr[IEEE80211_ADDR_LEN] {0x02, 0, 0, 0, 0, 9};
         ieee80211_channel ic_channels[200] {};
         unsigned ic_state = 0;
+        bool ic_wcl_scan_requested = false;
+        bool ic_wcl_join_requested = false;
+        bool ic_wcl_scan_in_progress = false;
+        bool ic_awdl_data_busy = false;
     } sc_ic;
     struct {
         unsigned peers = 0;
@@ -129,6 +137,14 @@ public:
     void iwm_awdl_tx_reset() { events.push_back(TxReset); }
     int iwm_awdl_ba_request(iwm_softc *) { return 0; }
     void iwm_awdl_ba_apply(iwm_softc *) {}
+    int iwm_awdl_ba_tx_delba_recover(iwm_softc *) { awdlBaTxDelbaPending = false; return 0; }
+    int iwm_awdl_peer_sta_switch(iwm_softc *)
+    {
+        ++peerStaSwitchCalls;
+        awdlPeerStaSwitchPending = false;
+        awdlPeerStaCreated = false;
+        return 0;
+    }
 
     int issue(Event event)
     {
@@ -171,6 +187,9 @@ public:
     bool awdlMacAdded = false, awdlBound = false;
     bool awdlStallRecoverEnabled = false;
     bool awdlBaEnabled = false, awdlBaAccepted = false, awdlBaStaApplied = false;
+    bool awdlBaTxDelbaPending = false;
+    bool awdlPeerStaCreated = false, awdlPeerStaSwitchPending = false, awdlPeerStaSwitching = false;
+    unsigned peerStaSwitchCalls = 0;
     unsigned awdlRecovers = 0;
     struct {
         uint64_t lastData = 0;
@@ -202,15 +221,12 @@ public:
     uint32_t awdlPhy = 0, awdlStationMac = 0;
     unsigned awdlCandidateChannel = 0;
     bool awdlStandaloneEnabled = false, awdlStandaloneBound = false, awdlStandalonePhyDirty = false;
+    bool awdlVht80 = false, awdlMimo2x2 = false;
     unsigned awdlStandaloneChannel = 0;
     int awdlStandalonePhyResult = 0;
     unsigned awdlStaleScanClears = 0;
     uint64_t awdlScanBlockedSince = 0;
-    uint64_t awdlLastScanEndUS = 0;
     uint64_t awdlScanHeldUS = 0;
-    bool awdlScanTriggerPending = false;
-    uint64_t awdlScanTriggerAtUS = 0;
-    bool awdlRealScanRequested = false;
     uint64_t awdlBigTxUS = 0, awdlBigRxUS = 0;
     uint64_t awdlAwSyncHeardUS = 0;
     uint8_t awdlCandidateAddr[IEEE80211_ADDR_LEN] {};
@@ -395,6 +411,16 @@ int main()
     }
     {
         ItlIwm radio(true);
+        radio.settle();
+        radio.events.clear();
+        radio.awdlPeerStaCreated = true;
+        radio.awdlPeerStaSwitchPending = true;
+        radio.iwm_awdl_tick();
+        assert(radio.peerStaSwitchCalls == 1 && !radio.awdlPeerStaSwitchPending && !radio.awdlPeerStaCreated);
+        radio.expect({TxTick});
+    }
+    {
+        ItlIwm radio(true);
         radio.failAt = Bind;
         radio.settle();
         radio.expect({MacAdd, Bind});
@@ -452,5 +478,74 @@ int main()
         radio.settle();
         radio.expect({});
     }
+#if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
+    {
+        // -itlawdlunassoc, idle: no network joined, standalone listener on 149.
+        // The tick waits the short 500 ms settle and binds the listener, and it
+        // never starts a scan on its own (the old 20 s cycle is gone; the S_SCAN
+        // loop is paused by ic_awdl_unassoc_idle_scan).
+        ItlIwm radio;
+        radio.awdlStandaloneEnabled = true;
+        radio.homeChannel = 0;
+        radio.stationChannel = 149;
+        radio.com.sc_ic.ic_channels[149].ic_freq = 5180;
+        radio.com.sc_ic.ic_state = IEEE80211_S_SCAN;   // parked in S_SCAN while unassociated
+        radio.iwm_awdl_tick();
+        assert(radio.stage("settling") && !radio.awdlBound);
+        fakeTime += kAwdlUnassocIdleSettleUS - 1;
+        radio.iwm_awdl_tick();
+        radio.expect({});
+        fakeTime += 1;
+        radio.iwm_awdl_tick();
+        radio.expect({MacAdd, Bind});
+        assert(radio.awdlBound && radio.awdlStandaloneBound && radio.stage("standalone-rx"));
+        assert(radio.com.sc_awdl_channel == 149 && radio.com.sc_ic.ic_state == IEEE80211_S_SCAN);
+        assert(!radio.com.sc_ic.ic_awdl_data_busy);
+        // Recent AirDrop traffic marks the interface busy for WCL (undirected
+        // background scans are deferred), and clears after 3 s of quiet.
+        radio.awdlBigTxUS = fakeTime;
+        radio.iwm_awdl_tick();
+        assert(radio.com.sc_ic.ic_awdl_data_busy);
+        fakeTime += 3000000;
+        radio.iwm_awdl_tick();
+        assert(!radio.com.sc_ic.ic_awdl_data_busy);
+    }
+    {
+        // -itlawdlunassoc, WCL scan pending: the listener must not be rebuilt
+        // under a scan that is waiting for its real firmware scan; once the
+        // scan is done and still no network is joined, the tick rebuilds it.
+        ItlIwm radio;
+        radio.awdlStandaloneEnabled = true;
+        radio.homeChannel = 0;
+        radio.stationChannel = 149;
+        radio.com.sc_ic.ic_channels[149].ic_freq = 5180;
+        radio.com.sc_ic.ic_state = IEEE80211_S_SCAN;
+        radio.com.sc_ic.ic_wcl_scan_requested = true;
+        radio.iwm_awdl_tick();
+        fakeTime += kAwdlUnassocIdleSettleUS;
+        radio.iwm_awdl_tick();
+        radio.expect({});
+        assert(!radio.awdlBound && radio.stage("settling"));
+        radio.com.sc_ic.ic_wcl_scan_requested = false;
+        radio.iwm_awdl_tick();
+        radio.expect({MacAdd, Bind});
+        assert(radio.awdlBound && radio.stage("standalone-rx"));
+    }
+    {
+        // -itlawdlunassoc: the same for a pending join request.
+        ItlIwm radio;
+        radio.awdlStandaloneEnabled = true;
+        radio.homeChannel = 0;
+        radio.stationChannel = 149;
+        radio.com.sc_ic.ic_channels[149].ic_freq = 5180;
+        radio.com.sc_ic.ic_state = IEEE80211_S_SCAN;
+        radio.com.sc_ic.ic_wcl_join_requested = true;
+        radio.iwm_awdl_tick();
+        fakeTime += kAwdlUnassocIdleSettleUS;
+        radio.iwm_awdl_tick();
+        radio.expect({});
+        assert(!radio.awdlBound);
+    }
+#endif
     std::puts("iwm AWDL settle, RX/TX ordering, rebinding and firmware fault latch passed (host mocks)");
 }

@@ -31,8 +31,19 @@ static unsigned itlAWDLFixedChannel() { return 6; }
 static unsigned itlAWDLChannelClass() { return 0; }
 static bool twoStreams;
 static bool itlAWDLTwoStreams() { return twoStreams; }
+static bool itlAWDLIwmTwoStreamsAdv() { return false; }
+static bool itlAWDLIwm80Class() { return false; }
 static bool itlAWDLExecPlan(uint8_t *) { return false; }   // off, as without -itlschedadvertise
-static bool itlAWDLClockState(ItlAWDL::ElectionAdvert *, ItlAWDL::Clock *) { return false; }   // off
+static bool fakeClockValid;
+static ItlAWDL::ElectionAdvert fakeClockAdvert;
+static ItlAWDL::Clock fakeClock;
+static bool itlAWDLClockState(ItlAWDL::ElectionAdvert *advert, ItlAWDL::Clock *clock) {
+    if (!fakeClockValid) return false;
+    *advert = fakeClockAdvert;
+    *clock = fakeClock;
+    return true;
+}
+static bool (*itlClockStateProvider)(ItlAWDL::ElectionAdvert *, ItlAWDL::Clock *) = itlAWDLClockState;
 static volatile uint32_t itlAWDLSelfMetric, itlAWDLSelfCounter, itlAWDLSelfKnown;
 static volatile uint32_t itlAWDLSelfElectionId, itlAWDLSelfElectionIdKnown;
 static void itlSvcNoteMiBuilt() {}
@@ -67,6 +78,7 @@ struct ItlAWDLInterface {
         size_t templateLength=110; uint8_t staticTLVs[1828]={};
     };
     unsigned references=0; bool ready=true,malformed=false,umi=false,mi=false; unsigned umiNoted=0;
+    unsigned umiStatusFailed=0; uint8_t lastUmiChannel=0;
     uint8_t localFrameAddress[6]={2,0,0,0,0,1};
     template<typename... T> void setProperty(T...) {}
     bool buildMITLVs(const uint8_t *,size_t,uint8_t *,size_t,size_t *,const uint8_t *,uint8_t);
@@ -80,11 +92,13 @@ struct ItlAWDLInterface {
         return buildMITLVs(raw,sizeof(raw),out,capacity,written,slots,channel);
     }
     bool hasMasterIndication() const { return mi; }
-    bool takeUnicastMI(uint8_t *out,size_t cap,size_t *written,uint8_t *peer,uint64_t,const uint8_t* = nullptr) {
+    bool takeUnicastMI(uint8_t *out,size_t cap,size_t *written,uint8_t *peer,uint64_t,const uint8_t* = nullptr,uint8_t channel = 0) {
         if(!umi || cap<4) return false;
+        lastUmiChannel=channel;
         out[0]=254; out[1]=1; out[2]=0; out[3]=0; *written=4; memset(peer,0xaa,6); return true;
     }
     void noteUnicastMISent() { assert(references>0); ++umiNoted; }
+    void noteUnicastMIStatus(const uint8_t *, bool acked) { assert(references>0); if (!acked) ++umiStatusFailed; }
     void retain() { ++references; } void release() { assert(references);--references; }
     IOReturn copyFrameConfiguration(FrameConfiguration *p) {
         if(!ready) return kIOReturnNotReady;
@@ -175,8 +189,66 @@ int main() {
         interface.umi=true; itlAWDLUmiPending=1; itlAWDLUmiGo=1;
         storage={};mbuf_t packet=nullptr;
         assert(controller.buildAWDLSyncProbe(&packet,12000000)==0 && packet && interface.umiNoted==1);
-        assert(!interface.references);
+        assert(!interface.references && interface.lastUmiChannel==0);
         mbuf_freem(packet);
+        itlAWDLUmiPending=0; itlAWDLUmiGo=0;
+    }
+    // iwmChannel = 149 with external election master + clock: TLV 4 master == external Master,
+    // TLV 18 channel sequence == ch 149.
+    {
+        failAlloc=false;
+        const uint8_t extMaster[6] = {0x72,0x6d,0x85,0xbd,0x68,0xce};
+        const uint8_t extSync[6] = {0x72,0x6d,0x85,0xbd,0x68,0xcf};
+        fakeClockValid = true;
+        fakeClockAdvert = {};
+        memcpy(fakeClockAdvert.master, extMaster, 6);
+        memcpy(fakeClockAdvert.sync, extSync, 6);
+        fakeClockAdvert.height = 1;
+        fakeClockAdvert.masterMetric = 420;
+        fakeClockAdvert.masterCounter = 7;
+        fakeClock = ItlAWDL::ownClock();
+        AirportItlwm controller;ItlAWDLInterface interface;controller.fAWDLInterface=&interface;
+        interface.mi=true;
+        controller.awdlProbeSequence=1;
+        storage={};mbuf_t packet=nullptr;
+        assert(controller.buildAWDLSyncProbe(&packet,14000000,149)==0 && packet);
+        bool sawMaster=false, sawSeq149=false;
+        for (size_t tlv=40;tlv<packet->length;) {
+            const uint8_t *current=packet->bytes+tlv;
+            const size_t length=ItlAWDL::read16(current+1);
+            if (current[0]==4) {
+                assert(length>=27 && memcmp(current+3+21,extMaster,6)==0);
+                sawMaster=true;
+            } else if (current[0]==18) {
+                assert(length==41);
+                for (unsigned slot=0;slot<16;++slot)
+                    assert(current[9+slot*2]==149);
+                sawSeq149=true;
+            }
+            tlv+=3+length;
+        }
+        assert(sawMaster && sawSeq149 && !interface.references);
+        mbuf_freem(packet);
+        fakeClockValid = false;
+    }
+    // iwmChannel = 149 with UMI pending: unicast receiver == umiPeer, umiNoted == 1,
+    // and iwmChannel = 149 forwarded to takeUnicastMI.
+    {
+        failAlloc=false;
+        AirportItlwm controller;ItlAWDLInterface interface;controller.fAWDLInterface=&interface;
+        interface.umi=true; itlAWDLUmiPending=1; itlAWDLUmiGo=1;
+        storage={};mbuf_t packet=nullptr;
+        const uint8_t expectedPeer[6] = {0xaa,0xaa,0xaa,0xaa,0xaa,0xaa};
+        assert(controller.buildAWDLSyncProbe(&packet,15000000,149)==0 && packet);
+        assert(memcmp(packet->bytes+4, expectedPeer, 6)==0);
+        assert(interface.umiNoted==1 && interface.lastUmiChannel==149 && !interface.references);
+        mbuf_freem(packet);
+        // Build failure after takeUnicastMI reports status=false before releasing interface.
+        failAlloc=true;
+        packet=nullptr;
+        assert(controller.buildAWDLSyncProbe(&packet,16000000,149)!=0 && !packet);
+        assert(interface.umiStatusFailed==1 && !interface.references);
+        failAlloc=false;
         itlAWDLUmiPending=0; itlAWDLUmiGo=0;
     }
     puts("native sync bridge construction/header ownership: passed (host mocks only)");

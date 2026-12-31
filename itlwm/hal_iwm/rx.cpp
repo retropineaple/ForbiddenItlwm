@@ -129,10 +129,83 @@
 extern IOReturn itlAWDLReceiveAction(IOEthernetController *, mbuf_t, size_t, uint32_t, int32_t);
 extern void itlAWDLObserveData(IOEthernetController *, const uint8_t *, size_t);
 
+void ItlIwm::
+iwm_awdl_rx_reorder_reset()
+{
+    for (unsigned i = 0; i < kIwmAwdlRxBaMaxSlots; ++i)
+        awdlRxBaSlots[i].reorder.reset([](mbuf_t drop) { mbuf_freem(drop); });
+}
+
+void ItlIwm::
+iwm_awdl_rx_reorder_flush_and_reset()
+{
+    auto &rx = com.sc_awdl_rx;
+    for (unsigned i = 0; i < kIwmAwdlRxBaMaxSlots; ++i) {
+        auto &slot = awdlRxBaSlots[i];
+        slot.reorder.flushAll([&](mbuf_t out, size_t outLen) {
+            itlAWDLObserveData(getController(), static_cast<const uint8_t *>(mbuf_data(out)), outLen);
+            ++rx.data_handed_off;
+            mbuf_freem(out);
+        });
+        slot.reorder.reset([](mbuf_t drop) { mbuf_freem(drop); });
+    }
+}
+
+void ItlIwm::
+iwm_awdl_rx_reorder_flush_tid(uint8_t tid)
+{
+    auto &rx = com.sc_awdl_rx;
+    for (unsigned i = 0; i < kIwmAwdlRxBaMaxSlots; ++i) {
+        auto &slot = awdlRxBaSlots[i];
+        if (slot.reorder.active && slot.reorder.tid == tid) {
+            slot.reorder.flushAll([&](mbuf_t out, size_t outLen) {
+                itlAWDLObserveData(getController(), static_cast<const uint8_t *>(mbuf_data(out)), outLen);
+                ++rx.data_handed_off;
+                mbuf_freem(out);
+            });
+            slot.reorder.reset([](mbuf_t drop) { mbuf_freem(drop); });
+        }
+    }
+}
+
+void ItlIwm::
+iwm_awdl_rx_reorder_bar(uint8_t baid, uint16_t nssn)
+{
+    auto &rx = com.sc_awdl_rx;
+    for (unsigned i = 0; i < kIwmAwdlRxBaMaxSlots; ++i) {
+        auto &slot = awdlRxBaSlots[i];
+        if (slot.applied && slot.reorder.active && slot.reorder.baid == baid) {
+            slot.reorder.barRelease(nssn, [&](mbuf_t out, size_t outLen) {
+                itlAWDLObserveData(getController(), static_cast<const uint8_t *>(mbuf_data(out)), outLen);
+                ++rx.data_handed_off;
+                mbuf_freem(out);
+            });
+            return;
+        }
+    }
+}
+
+void ItlIwm::
+iwm_awdl_rx_reorder_expire(uint64_t nowUS)
+{
+    auto &rx = com.sc_awdl_rx;
+    for (unsigned i = 0; i < kIwmAwdlRxBaMaxSlots; ++i) {
+        auto &slot = awdlRxBaSlots[i];
+        if (!slot.reorder.active || !slot.reorder.numStored)
+            continue;
+        slot.reorder.expire(nowUS, ItlAWDL::kIwmRxReorderTimeoutUS, [&](mbuf_t out, size_t outLen) {
+            itlAWDLObserveData(getController(), static_cast<const uint8_t *>(mbuf_data(out)), outLen);
+            ++rx.data_handed_off;
+            mbuf_freem(out);
+        });
+    }
+}
+
 // Borrow the original MPDU. Returning true tells the caller to free it before
 // any of the station's peer lookup, decryption, or receive accounting.
 bool ItlIwm::
-iwm_awdl_receive(struct iwm_softc *sc, mbuf_t m, unsigned channel, int32_t rssi, uint8_t macContext)
+iwm_awdl_receive(struct iwm_softc *sc, mbuf_t m, unsigned channel, int32_t rssi, uint8_t macContext,
+                 const struct iwm_rx_mpdu_desc *desc)
 {
     using namespace ItlAWDL;
     if (mbuf_next(m) || !getMainWorkLoop()->inGate())
@@ -149,6 +222,23 @@ iwm_awdl_receive(struct iwm_softc *sc, mbuf_t m, unsigned channel, int32_t rssi,
         return false; // During an auxiliary visit normal Wi-Fi still uses its own receive path.
     const bool rocData = rocFrame && awdlRocTxEnabled && channel == awdlRocTxChannel;
     const auto *bytes = static_cast<const uint8_t *>(mbuf_data(m));
+    // Handle Block Ack Request (BAR) control frames for our active AWDL RX BA
+    // sessions before the listener management/control drop filter discards them.
+    if (awdlRxBaApplied && awdlRxReorderEnabled && desc && !rocFrame &&
+        mbuf_len(m) >= 20 && bytes[0] == 0x84 &&
+        memcmp(bytes + 4, sc->sc_awdl_addr, 6) == 0) {
+        const uint32_t rd = le32toh(desc->reorder_data);
+        const uint8_t baid = uint8_t((rd & IWM_RX_MPDU_REORDER_BAID_MASK) >>
+                                     IWM_RX_MPDU_REORDER_BAID_SHIFT);
+        for (unsigned i = 0; i < kIwmAwdlRxBaMaxSlots; ++i) {
+            const auto &slot = awdlRxBaSlots[i];
+            if (slot.applied && slot.reorder.active && slot.reorder.baid == baid) {
+                const uint16_t nssn = uint16_t(rd & IWM_RX_MPDU_REORDER_NSSN_MASK);
+                iwm_awdl_rx_reorder_bar(baid, nssn);
+                return true;
+            }
+        }
+    }
     const auto frame = inspectIwmRx(bytes, mbuf_len(m), channel, listen, sc->sc_awdl_addr);
     auto &rx = sc->sc_awdl_rx;
     const bool listenerContext = isIwmAwdlListenerContext(macContext);
@@ -157,6 +247,14 @@ iwm_awdl_receive(struct iwm_softc *sc, mbuf_t m, unsigned channel, int32_t rssi,
     const uint8_t stationMacId = uint8_t(awdlStationMac & IWM_FW_CTXT_ID_MSK);
     if (dropNonAwdlDataFromListener(bytes, mbuf_len(m), macContext, stationMacId)) {
         ++rx.listener_non_awdl_data;
+        return true;
+    }
+    const uint8_t *associatedBssid =
+        (sc->sc_ic.ic_state == IEEE80211_S_RUN && sc->sc_ic.ic_bss)
+        ? sc->sc_ic.ic_bss->ni_bssid : nullptr;
+    if (dropNonAwdlMgmtOrCtrlFromListener(bytes, mbuf_len(m), macContext, stationMacId,
+                                          associatedBssid)) {
+        ++rx.listener_non_awdl_mgmt;
         return true;
     }
     if (frame.actionCandidate) {
@@ -176,7 +274,7 @@ iwm_awdl_receive(struct iwm_softc *sc, mbuf_t m, unsigned channel, int32_t rssi,
     }
     // M2c probe: a Block Ack action frame is not AWDL traffic and is handed to
     // net80211 below, so parse it here purely for observability.
-    if (awdlBaEnabled && !rocFrame && frame.actionCandidate && frame.actionCategory == 3) {
+    if ((awdlBaEnabled || awdlRxBaEnabled) && !rocFrame && frame.actionCandidate && frame.actionCategory == 3) {
         ++awdlBaSeen;
         const size_t baLength = trimZeroPadding(bytes, mbuf_len(m));
         if (awdlBaSeen == 1) {
@@ -184,11 +282,66 @@ iwm_awdl_receive(struct iwm_softc *sc, mbuf_t m, unsigned channel, int32_t rssi,
             memcpy(awdlBaSample, bytes, awdlBaSampleLen);
         }
         AddbaAnswer baAnswer = {};
-        if (baLength >= 26 && parseAddbaAnswer(bytes, baLength, sc->sc_awdl_addr, &baAnswer)) {
+        if (awdlBaEnabled && awdlBaTried && !awdlBaTxDelbaPending &&
+            !awdlPeerStaSwitchPending && !awdlPeerStaSwitching &&
+            baLength >= 26 &&
+            memcmp(bytes + 10, awdlAwSyncAddr, ETHER_ADDR_LEN) == 0 &&
+            (!awdlPeerStaCreated || memcmp(bytes + 10, awdlPeerStaAddr, ETHER_ADDR_LEN) == 0) &&
+            parseAddbaAnswer(bytes, baLength, sc->sc_awdl_addr, &baAnswer) &&
+            (!awdlBaTidChosen || baAnswer.tid == awdlBaTidActive)) {
             ++awdlBaAnswers;
             awdlBaStatus = baAnswer.status;
             awdlBaToken = baAnswer.token;
             awdlBaAccepted = baAnswer.status == 0 && baAnswer.immediate;
+        }
+        // -itlawdlrxba: the peer's ADDBA request (it wants to aggregate what
+        // it sends to us). Pin the active peer when -itlawdlresync is enabled,
+        // and record the request for iwm_awdl_rxba_tick().
+        AddbaRequest baRequest = {};
+        if (baLength >= 33 && parseAddbaRequest(bytes, baLength, sc->sc_awdl_addr, &baRequest)) {
+            ++awdlRxBaSeen;
+            if (awdlRxBaEnabled && !rocFrame) {
+                if (awdlResyncOnSwitch) {
+                    uint64_t bau = 0, bans = 0;
+                    clock_get_uptime(&bau);
+                    absolutetime_to_nanoseconds(bau, &bans);
+                    iwm_aw_sync_pin_peer(baRequest.peer, bans / 1000, true);
+                }
+                static constexpr uint8_t kZeroMac[6] = {};
+                const bool matchesActivePeer =
+                    (!awdlPeerStaCreated || memcmp(baRequest.peer, awdlPeerStaAddr, sizeof(baRequest.peer)) == 0) &&
+                    memcmp(baRequest.peer, awdlAwSyncAddr, sizeof(baRequest.peer)) == 0;
+                const bool matchesQueuedSwitch =
+                    awdlPeerStaSwitchPending && !awdlPeerStaSwitching &&
+                    memcmp(baRequest.peer, awdlPeerStaSwitchAddr, sizeof(baRequest.peer)) == 0;
+                if (!awdlPeerStaSwitching &&
+                    memcmp(baRequest.peer, kZeroMac, sizeof(kZeroMac)) != 0 &&
+                    (matchesActivePeer || matchesQueuedSwitch)) {
+                    awdlRxBaReq = baRequest;
+                    awdlRxBaPending = true;
+                } else {
+                    ++awdlRxBaIgnored;
+                }
+            }
+        }
+        bool delbaPeerWasSender = false;
+        uint8_t delbaTid = 0;
+        if (baLength >= 28 && parseDelba(bytes, baLength, sc->sc_awdl_addr, &delbaPeerWasSender, &delbaTid)) {
+            ++awdlBaDelbaSeen;
+            if (delbaPeerWasSender) {
+                ++awdlBaRxDelbaSeen;
+                if (!awdlPeerStaSwitching)
+                    iwm_awdl_rx_reorder_flush_tid(delbaTid);
+            } else {
+                ++awdlBaTxDelbaSeen;
+                const uint8_t *peerAddr = awdlPeerStaCreated ? awdlPeerStaAddr : awdlAwSyncAddr;
+                if (awdlBaEnabled && !awdlPeerStaSwitchPending && !awdlPeerStaSwitching &&
+                    delbaTid == awdlBaTidActive &&
+                    (awdlBaAccepted || awdlBaStaApplied || awdlAggQueueEnabled) &&
+                    memcmp(bytes + 10, peerAddr, ETHER_ADDR_LEN) == 0) {
+                    awdlBaTxDelbaPending = true;
+                }
+            }
         }
     }
     switch (frame.kind) {
@@ -215,6 +368,52 @@ iwm_awdl_receive(struct iwm_softc *sc, mbuf_t m, unsigned channel, int32_t rssi,
             if (rocFrame && !rocData)
                 return true; // A listen-only or exploratory visit receives actions only.
             ++rx.data;
+            if (awdlRxDiag && desc && frame.length >= 500) {
+                // -itlawdlrxdiag: read-only burst statistics from the receive
+                // descriptor. Rate flags: bit 26 VHT, bit 8 HT, bits 3:0 VHT
+                // MCS, bits 5:4 NSS-1, bits 12:11 width, bit 13 SGI.
+                const uint32_t rf = le32toh(desc->v1.rate_n_flags);
+                awdlRxRateFlags = rf;
+                if (rf & (1U << 26)) {
+                    ++awdlRxRateVht;
+                    awdlRxMcsLast = rf & 0xf;
+                    awdlRxNssLast = ((rf >> 4) & 3) + 1;
+                    if (awdlRxNssLast >= 2) ++awdlRxRateVht2ss;
+                    if (awdlRxNssLast > awdlRxNssMax) awdlRxNssMax = awdlRxNssLast;
+                    awdlRxBwLast = (rf >> 11) & 3;
+                    awdlRxSgiLast = (rf >> 13) & 1;
+                } else if (rf & (1U << 8)) {
+                    ++awdlRxRateHt;
+                } else {
+                    ++awdlRxRateLegacy;
+                }
+                const uint64_t tsf = le64toh(desc->v1.tsf_on_air_rise);
+                if (tsf && awdlRxPrevTsf && tsf >= awdlRxPrevTsf) {
+                    const uint64_t gap = tsf - awdlRxPrevTsf;
+                    if (gap < 20) ++awdlRxGapLt20;
+                    else if (gap < 100) ++awdlRxGap20to100;
+                    else if (gap < 500) ++awdlRxGap100to500;
+                    else if (gap < 2000) ++awdlRxGap500to2k;
+                    else ++awdlRxGapGt2k;
+                    if (gap > 200) ++awdlRxBursts;
+                }
+                if (tsf) awdlRxPrevTsf = tsf;
+                ++awdlRxDiagData;
+                const uint32_t rd = le32toh(desc->reorder_data);
+                const uint32_t baid = (rd & IWM_RX_MPDU_REORDER_BAID_MASK) >> IWM_RX_MPDU_REORDER_BAID_SHIFT;
+                const uint16_t sn = uint16_t((rd & IWM_RX_MPDU_REORDER_SN_MASK) >> IWM_RX_MPDU_REORDER_SN_SHIFT);
+                if (baid == IWM_RX_REORDER_DATA_INVALID_BAID) {
+                    ++awdlRxNoBa;
+                } else {
+                    if (awdlRxPrevSnValid && awdlRxPrevBaid == baid) {
+                        if (uint16_t((awdlRxPrevSn + 1) & 0xfff) == sn) ++awdlRxSnContig;
+                        else ++awdlRxSnGaps;
+                    }
+                    awdlRxPrevSn = sn;
+                    awdlRxPrevBaid = uint8_t(baid);
+                    awdlRxPrevSnValid = true;
+                }
+            }
             if (frame.length >= 500) {
                 uint64_t ru = 0, rns = 0;
                 clock_get_uptime(&ru);
@@ -239,12 +438,37 @@ iwm_awdl_receive(struct iwm_softc *sc, mbuf_t m, unsigned channel, int32_t rssi,
     }
     // M1: feed the shared timeline. Sync frames carry the peer's windows; data
     // from the same peer calibrates which entries it is really awake in.
-    if (!rocFrame)
+    if (!rocFrame) {
+        if (!action) {
+            const uint64_t rxNowUS = nowNs / 1000;
+            if (!(bytes[4] & 1)) {
+                awdlDataActivity.noteRx(bytes + 10, rxNowUS);
+                if (awdlResyncOnSwitch)
+                    iwm_aw_sync_pin_peer(bytes + 10, rxNowUS, false, frame.length >= 500);
+            }
+        }
         iwm_aw_sync_note(bytes, frame.length, channel, nowNs / 1000);
+        if (action && awdlElectionEnabled) {
+            ElectionView ev{};
+            if (electionFromAction(bytes, frame.length, &ev)) {
+                PeerSyncInfo psi{};
+                const bool hasSync = peerSyncFromAction(bytes, frame.length, &psi);
+                uint8_t ver = 0;
+                const bool hasVer = electionVersionFromAction(bytes, frame.length, &ver);
+                const int32_t rssiDbm = (rssi < 0 && rssi >= -120) ? rssi : kElectionNoRssi;
+                awdlElection.note(bytes + 10, &ev, hasSync ? &psi : nullptr,
+                                  nowNs / 1000, rssiDbm, channel > 14, hasVer ? int(ver) : -1);
+            }
+        }
+    }
     // M2c probe: the peer's answer to our ADDBA request over AWDL.
-    if (action && awdlBaEnabled && !rocFrame) {
+    if (action && awdlBaEnabled && awdlBaTried && !awdlBaTxDelbaPending &&
+        !awdlPeerStaSwitchPending && !awdlPeerStaSwitching && !rocFrame) {
         AddbaAnswer answer = {};
-        if (parseAddbaAnswer(bytes, frame.length, sc->sc_awdl_addr, &answer)) {
+        if (memcmp(bytes + 10, awdlAwSyncAddr, ETHER_ADDR_LEN) == 0 &&
+            (!awdlPeerStaCreated || memcmp(bytes + 10, awdlPeerStaAddr, ETHER_ADDR_LEN) == 0) &&
+            parseAddbaAnswer(bytes, frame.length, sc->sc_awdl_addr, &answer) &&
+            (!awdlBaTidChosen || answer.tid == awdlBaTidActive)) {
             ++awdlBaAnswers;
             awdlBaStatus = answer.status;
             awdlBaToken = answer.token;
@@ -281,6 +505,33 @@ iwm_awdl_receive(struct iwm_softc *sc, mbuf_t m, unsigned channel, int32_t rssi,
             rx.last_error = uint32_t(result);
         }
     } else {
+        if (!rocFrame && awdlRxBaApplied && awdlRxReorderEnabled && desc &&
+            !(bytes[4] & 1) && (bytes[0] & 0xf0) == 0x80 && frame.length >= 26) {
+            const uint8_t tid = bytes[24] & 0x0f;
+            const uint32_t rd = le32toh(desc->reorder_data);
+            const uint8_t baid = uint8_t((rd & IWM_RX_MPDU_REORDER_BAID_MASK) >>
+                                         IWM_RX_MPDU_REORDER_BAID_SHIFT);
+            for (unsigned i = 0; i < kIwmAwdlRxBaMaxSlots; ++i) {
+                auto &slot = awdlRxBaSlots[i];
+                if (slot.applied && slot.reorder.matches(baid, tid)) {
+                    const uint16_t sn = uint16_t((rd & IWM_RX_MPDU_REORDER_SN_MASK) >>
+                                                 IWM_RX_MPDU_REORDER_SN_SHIFT);
+                    const uint16_t nssn = uint16_t(rd & IWM_RX_MPDU_REORDER_NSSN_MASK);
+                    const bool oldSn = (rd & IWM_RX_MPDU_REORDER_BA_OLD_SN) != 0;
+                    slot.lastUsedUS = nowNs / 1000;
+                    slot.reorder.insert(
+                        copy, nativeLength, sn, nssn, oldSn, nowNs / 1000,
+                        [&](mbuf_t out, size_t outLen) {
+                            itlAWDLObserveData(getController(),
+                                static_cast<const uint8_t *>(mbuf_data(out)), outLen);
+                            ++rx.data_handed_off;
+                            mbuf_freem(out);
+                        },
+                        [](mbuf_t drop) { mbuf_freem(drop); });
+                    return true;
+                }
+            }
+        }
         itlAWDLObserveData(getController(), static_cast<const uint8_t *>(mbuf_data(copy)), nativeLength);
         ++rx.data_handed_off;
     }
@@ -302,6 +553,7 @@ iwm_awdl_publish_rx(struct iwm_softc *sc)
     controller->setProperty("ITLAWDLCoexZeroPadTrimmed", rx.zero_pad_trimmed, 32);
     controller->setProperty("ITLAWDLCoexRxListenerContext", rx.listener_context_frames, 32);
     controller->setProperty("ITLAWDLCoexRxListenerNonAwdlData", rx.listener_non_awdl_data, 32);
+    controller->setProperty("ITLAWDLCoexRxListenerNonAwdlMgmt", rx.listener_non_awdl_mgmt, 32);
     controller->setProperty("ITLAWDLCoexDataRx", rx.data, 32);
     controller->setProperty("ITLAWDLCoexDataRxHandedOff", rx.data_handed_off, 32);
     controller->setProperty("ITLAWDLCoexDataRxUnknownPeer", rx.data_unknown_peer, 32);
@@ -1221,7 +1473,7 @@ iwm_rx_mpdu_mq(struct iwm_softc *sc, mbuf_t m, void *pktdata,
             ++awdlRocTargetOutsideWindow;
     }
     if (awdlEnabled && iwm_awdl_receive(sc, m, desc->v1.channel,
-        iwm_rxmq_get_signal_strength(sc, &rx_status, le32toh(desc->v1.rate_n_flags), desc), desc->v1.mac_context)) {
+        iwm_rxmq_get_signal_strength(sc, &rx_status, le32toh(desc->v1.rate_n_flags), desc), desc->v1.mac_context, desc)) {
         mbuf_freem(m);
         return;
     }
@@ -1389,6 +1641,50 @@ iwm_rx_pkt(struct iwm_softc *sc, struct iwm_rx_data *data, struct mbuf_list *ml)
             case IWM_BA_NOTIF:
                 iwm_rx_tx_ba_notif(sc, pkt, data);
                 break;
+
+#if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
+            case IWM_BAR_FRAME_RELEASE: {
+                struct iwm_bar_frame_release *rel;
+                SYNC_RESP_STRUCT(rel, pkt, struct iwm_bar_frame_release *);
+                if (!IWM_NOTIF_FITS(pkt, struct iwm_bar_frame_release))
+                    break;
+                const uint32_t staTid = le32toh(rel->sta_tid);
+                const uint32_t baInfo = le32toh(rel->ba_info);
+                const uint8_t staId = uint8_t((staTid & IWM_BAR_FRAME_RELEASE_STA_MASK) >>
+                                              IWM_BAR_FRAME_RELEASE_STA_SHIFT);
+                const uint8_t tid = uint8_t(staTid & IWM_BAR_FRAME_RELEASE_TID_MASK);
+                const uint8_t baid = uint8_t((baInfo & IWM_BAR_FRAME_RELEASE_BAID_MASK) >>
+                                             IWM_BAR_FRAME_RELEASE_BAID_SHIFT);
+                const uint16_t nssn = uint16_t(baInfo & IWM_BAR_FRAME_RELEASE_NSSN_MASK);
+                if (awdlRxBaApplied && awdlRxReorderEnabled && staId == kIwmAwdlPeerStaId) {
+                    for (unsigned i = 0; i < kIwmAwdlRxBaMaxSlots; ++i) {
+                        const auto &slot = awdlRxBaSlots[i];
+                        if (slot.applied && slot.reorder.matches(baid, tid)) {
+                            iwm_awdl_rx_reorder_bar(baid, nssn);
+                            break;
+                        }
+                    }
+                }
+                break;
+            }
+
+            case IWM_FRAME_RELEASE: {
+                struct iwm_frame_release *rel;
+                SYNC_RESP_STRUCT(rel, pkt, struct iwm_frame_release *);
+                if (!IWM_NOTIF_FITS(pkt, struct iwm_frame_release))
+                    break;
+                if (awdlRxBaApplied && awdlRxReorderEnabled) {
+                    for (unsigned i = 0; i < kIwmAwdlRxBaMaxSlots; ++i) {
+                        const auto &slot = awdlRxBaSlots[i];
+                        if (slot.applied && slot.reorder.active && slot.reorder.baid == rel->baid) {
+                            iwm_awdl_rx_reorder_bar(rel->baid, le16toh(rel->nssn));
+                            break;
+                        }
+                    }
+                }
+                break;
+            }
+#endif
                 
             case IWM_MISSED_BEACONS_NOTIFICATION:
                 if (IWM_NOTIF_FITS(pkt, struct iwm_missed_beacons_notif))

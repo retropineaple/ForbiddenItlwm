@@ -14,6 +14,7 @@
 
 #include "ItlIwm.hpp"
 #include <AWDLIwmTx.hpp>
+#include <AWDLPeerCache.hpp>
 #if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
 #include "IwmAWDLBeacon.hpp"
 extern bool itlAWDLFlag(const char *);
@@ -23,6 +24,7 @@ extern bool itlAWDLFlag(const char *);
 // The AW start/end event builders defined below run from AirportItlwmV2's -itlawstart
 // timer and need this device's peer schedule; there is one AWDL radio, so one pointer.
 static ItlIwm *g_iwmAwdl;
+namespace ItlAWDL { struct ElectionAdvert; struct Clock; }
 #if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
 void itlAWDLBuildersUseIwm(bool);
 #endif
@@ -39,6 +41,26 @@ bool itlAWDLIwmUnassocEnabled(void)
 {
     return false;
 }
+
+bool itlAWDLDataCountsIwm(uint32_t *, uint32_t *)
+{
+    return false;
+}
+
+unsigned itlAWDLDataPeersIwm(ItlAWDL::DataPeer *, unsigned, uint64_t, uint64_t *)
+{
+    return 0;
+}
+
+bool itlAWDLClockStateIwm(ItlAWDL::ElectionAdvert *, ItlAWDL::Clock *)
+{
+    return false;
+}
+
+bool itlAWDLIwmUmiEnabled()
+{
+    return false;
+}
 #endif
 
 #define super ItlHalService
@@ -47,8 +69,8 @@ OSDefineMetaClassAndStructors(ItlIwm, ItlHalService)
 void ItlIwm::
 detach(IOPCIDevice *device)
 {
-    if (g_iwmAwdl == this)
-        g_iwmAwdl = nullptr;
+    if (__atomic_load_n(&g_iwmAwdl, __ATOMIC_ACQUIRE) == this)
+        __atomic_store_n(&g_iwmAwdl, static_cast<ItlIwm *>(nullptr), __ATOMIC_RELEASE);
 #ifdef AIRPORT_VTD
     getMainCommandGate()->runAction(
         [](OSObject *, void *arg0, void *arg1, void *, void *) -> IOReturn {
@@ -103,7 +125,7 @@ detach(IOPCIDevice *device)
 bool ItlIwm::
 attach(IOPCIDevice *device)
 {
-    g_iwmAwdl = this;
+    __atomic_store_n(&g_iwmAwdl, this, __ATOMIC_RELEASE);
 #if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
     // The -itlawstart timer in AirportItlwmV2.cpp builds AW start/end payloads here.
     itlAWDLBuildersUseIwm(true);
@@ -150,7 +172,8 @@ attach(IOPCIDevice *device)
             XYLog("AP mac_type probe armed: type=%d\n", apMacType);
     }
     const bool awdlForceRequested = PE_parse_boot_argn("-itlawdliwmforce", &argument, sizeof(argument));
-    if (awdlForceRequested || PE_parse_boot_argn("-itlawdliwm", &argument, sizeof(argument))) {
+    const bool awdlFullRequested = PE_parse_boot_argn("-itlawdliwmfull", &argument, sizeof(argument));
+    if (awdlForceRequested || awdlFullRequested || PE_parse_boot_argn("-itlawdliwm", &argument, sizeof(argument))) {
         const auto profile = ItlIwmAWDL::profile(
             com.sc_device_family == IWM_DEVICE_FAMILY_8000,
             com.sc_device_family == IWM_DEVICE_FAMILY_9000);
@@ -177,7 +200,26 @@ attach(IOPCIDevice *device)
             task_set(&awdlTask, iwm_awdl_task, this, "iwm_awdl");
             timeout_set(&awdlTimer, iwm_awdl_timeout, this);
             awdlEnabled = awdlTimer != nullptr;
-            awdlTxEnabled = awdlEnabled && PE_parse_boot_argn("-itlawdliwmtx", &argument, sizeof(argument));
+            awdlFullPreset = awdlEnabled && awdlFullRequested;
+            awdlTxEnabled = awdlEnabled &&
+                (awdlFullPreset || PE_parse_boot_argn("-itlawdliwmtx", &argument, sizeof(argument)));
+            awdlElectionEnabled = awdlTxEnabled &&
+                !PE_parse_boot_argn("-itlawdlnoelect", &argument, sizeof(argument));
+            awdlUmiEnabled = awdlTxEnabled &&
+                !PE_parse_boot_argn("-itlawdlnoumi", &argument, sizeof(argument));
+            awdlElection.reset();
+            awdlElectionNow = {};
+            awdlElectionRunUS = 0;
+            awdlElectionLastMacChoiceVer = 0;
+            awdlElectionChanges = awdlElectionMacOSUsed = awdlElectionMacOSFallback = awdlElectionClocked = awdlElectionPinned = 0;
+            awdlElectSnapVer = 0;
+            awdlElectSnap = {};
+            awdlSyncSched.reset();
+            awdlSyncAwAligned = awdlSyncFallback = 0;
+            awdlUmiInFlight = false;
+            awdlUmiInFlightSlot = -1;
+            memset(awdlUmiInFlightPeer, 0, sizeof(awdlUmiInFlightPeer));
+            awdlUmiSubmitted = awdlUmiAcked = awdlUmiFailed = awdlUmiSubmitFailed = 0;
             // Promiscuous RX is a separate iwm-only experiment. The tested-set
             // flag -itlawdlcoexdata defaults on globally, but enabling this
             // firmware filter by default faulted the AC 9461 during testing.
@@ -194,14 +236,55 @@ attach(IOPCIDevice *device)
             awdlRate54 = awdlTxEnabled &&
                 PE_parse_boot_argn("-itlawdliwmrate54", &argument, sizeof(argument));
             awdlBaEnabled = awdlTxEnabled &&
-                PE_parse_boot_argn("-itlawdliwmba", &argument, sizeof(argument));
+                (awdlFullPreset || PE_parse_boot_argn("-itlawdliwmba", &argument, sizeof(argument)));
             awdlHtEnabled = awdlTxEnabled &&
-                PE_parse_boot_argn("-itlawdliwmht", &argument, sizeof(argument));
+                (awdlFullPreset || PE_parse_boot_argn("-itlawdliwmht", &argument, sizeof(argument)));
             /* S2: 2x2 MIMO HT (MCS15) for AWDL unicast data. */
             awdlMimo2x2 = awdlHtEnabled &&
-                PE_parse_boot_argn("-itlawdliwm2x2", &argument, sizeof(argument));
+                (awdlFullPreset || PE_parse_boot_argn("-itlawdliwm2x2", &argument, sizeof(argument)));
+            /* VHT 80 MHz 2x2 + SGI for AWDL unicast data. The -itlawdliwm*
+             * prefix collides with the base flag, so use an unrelated name. */
+            awdlVht80 = awdlMimo2x2 &&
+                (awdlFullPreset || PE_parse_boot_argn("-itlvht80", &argument, sizeof(argument)));
+            /* LQ_CMD + STA_RATE opt-in: separate from -itlawdliwmba so BA can
+             * be tested with per-frame rates before enabling the LQ table. */
+            awdlLqEnabled = awdlBaEnabled &&
+                (awdlFullPreset || PE_parse_boot_argn("-itlv80lq", &argument, sizeof(argument)));
+            /* Opt-out fallback switches for VHT80 LDPC, BA-driven rate stepping,
+             * 1SS STBC, MPDU start spacing, and A-MPDU frame limit. */
+            awdlVht80Bcc = awdlVht80 &&
+                PE_parse_boot_argn("-itlv80bcc", &argument, sizeof(argument));
+            awdlLqStepEnabled = awdlLqEnabled &&
+                !PE_parse_boot_argn("-itlawdlnostep", &argument, sizeof(argument));
+            awdlLqStbcEnabled = awdlLqEnabled &&
+                !PE_parse_boot_argn("-itlawdlnostbc", &argument, sizeof(argument));
+            awdlLqStart1ss = awdlLqEnabled &&
+                PE_parse_boot_argn("-itlawdl1ss", &argument, sizeof(argument));
+            int stepValue = -1;
+            if (awdlLqEnabled &&
+                PE_parse_boot_argn("itlawdlstep", &stepValue, sizeof(stepValue)) &&
+                stepValue >= 0 && stepValue < ItlAWDL::kIwmLqStepCount)
+                awdlLqStartStep = stepValue;
+            int aggLimitValue = 0;
+            if (PE_parse_boot_argn("itlawdlagg", &aggLimitValue, sizeof(aggLimitValue)))
+                awdlAggFrameLimit = ItlAWDL::sanitizeAggFrameLimit(aggLimitValue);
+            int densValue = -1;
+            if (PE_parse_boot_argn("itlawdldens", &densValue, sizeof(densValue)))
+                awdlBaMpduDensUS = ItlAWDL::sanitizeMpduDensityUS(densValue);
             awdlAwSyncEnabled = awdlEnabled &&
-                PE_parse_boot_argn("-itlawdliwmawsync", &argument, sizeof(argument));
+                (awdlFullPreset || PE_parse_boot_argn("-itlawdliwmawsync", &argument, sizeof(argument)));
+            /* -itlawdlresync: forget a refuted peer schedule, re-negotiate BA
+             * automatically after AP <-> standalone switches, resist foreign
+             * sync hijackers, and pin active AirDrop data peers. */
+            awdlResyncOnSwitch = awdlEnabled &&
+                (awdlFullPreset || PE_parse_boot_argn("-itlawdlresync", &argument, sizeof(argument)));
+            /* -itlawdltx64: 64 frames per 2 ms tick instead of 32, so the TX
+             * submission ceiling rises from ~24 MB/s to ~47 MB/s. */
+            awdlTxBurst64 = awdlTxEnabled &&
+                (awdlFullPreset || PE_parse_boot_argn("-itlawdltx64", &argument, sizeof(argument)));
+            /* -itlawdlnopaus: no sync-gate pause during bulk TX. */
+            awdlTxNoPause = awdlAwSyncEnabled &&
+                PE_parse_boot_argn("-itlawdlnopaus", &argument, sizeof(argument));
             /* Stall recovery: off by default. l3qua confirmed on the AC 9461 that it breaks
              * AirDrop and that removing it restores transfers, so it is now opt-in via
              * -itlawdliwmstallrec instead of opt-out. */
@@ -211,20 +294,32 @@ attach(IOPCIDevice *device)
              * AWDL LISTENER MAC alone to the idle station PHY on an allowed AWDL
              * channel. Same flag name as iwx's unassociated mode (#186). */
             awdlStandaloneEnabled = awdlEnabled &&
-                PE_parse_boot_argn("-itlawdlunassoc", &argument, sizeof(argument));
-            /* TXOP 突发：-itlwtxop=<微秒> 给 EDCA 填 txop，-itlawdliwmvo 把数据放 VO。
-             * PE_parse_boot_argn 对 -itlawdliwm* 这串名字会做前缀吞并，实测
-             * 用 -itlawdliwmtxop / -itlawdliwmxtxop 都只能拿回布尔 1；改成
-             * 无关前缀 -itlwtxop 并用字符串解析取值。 */
+                (awdlFullPreset || PE_parse_boot_argn("-itlawdlunassoc", &argument, sizeof(argument))) &&
+                !PE_parse_boot_argn("-itlawdlnounassoc", &argument, sizeof(argument));
+            /* TXOP 突发：boot-arg 写 itlwtxop=<微秒>（不带前导 '-'）给 EDCA 填 txop，
+             * -itlawdliwmvo 把数据放 VO。XNU 的 PE_parse_boot_argn 对以 '-' 开头的
+             * 参数一律当布尔开关，值恒为 1，带值参数必须无 '-'。 */
             awdlTxVo = awdlTxEnabled &&
-                PE_parse_boot_argn("-itlawdliwmvo", &argument, sizeof(argument));
-            char txopArg[32] = {};
-            if (PE_parse_boot_argn("-itlwtxop", txopArg, sizeof(txopArg))) {
-                const char *val = strchr(txopArg, '=');
-                const unsigned long v = strtoul(val ? val + 1 : txopArg, nullptr, 10);
-                if (v > 0 && v <= 8160)
-                    awdlTxopUS = (unsigned)v;
-            }
+                (awdlFullPreset || PE_parse_boot_argn("-itlawdliwmvo", &argument, sizeof(argument)));
+            int txopValue = 0;
+            if (PE_parse_boot_argn("itlwtxop", &txopValue, sizeof(txopValue)) &&
+                txopValue > 0 && txopValue <= 8160)
+                awdlTxopUS = (unsigned)txopValue;
+            /* Aggregate queue FIFO 高优先级实验：-itlwaggvo 把 AWDL 聚合队列从
+             * BE FIFO 换到 VO FIFO（EDCA 参数不变）。 */
+            awdlAggVo = awdlTxEnabled &&
+                (awdlFullPreset || PE_parse_boot_argn("-itlwaggvo", &argument, sizeof(argument)));
+            /* 接收方向 Block Ack：-itlawdlrxba 在收到对端 ADDBA Request 时回
+             * ADDBA Response，并把 RX BA 挂到 AWDL peer station，让对端发送走 A-MPDU。
+             * 默认启用宿主侧 RX 重排缓冲；-itlawdlnoreorder 可显式关闭做对比。 */
+            awdlRxBaEnabled = awdlEnabled &&
+                (awdlFullPreset || PE_parse_boot_argn("-itlawdlrxba", &argument, sizeof(argument)));
+            awdlRxReorderEnabled = awdlRxBaEnabled &&
+                !PE_parse_boot_argn("-itlawdlnoreorder", &argument, sizeof(argument));
+            /* 只读诊断：-itlawdlrxdiag 统计对端→Mac 的 MPDU 间隔、SN 连续性和 PHY 速率。
+             * 故意不纳入 -itlawdliwmfull，需要抓统计分析时单独开启。 */
+            awdlRxDiag = awdlEnabled &&
+                PE_parse_boot_argn("-itlawdlrxdiag", &argument, sizeof(argument));
             /* 兜底：开了 VO 但没给 txop 值也走 3008，免得只测到一半变量。 */
             if (awdlTxVo && !awdlTxopUS)
                 awdlTxopUS = 3008;
@@ -238,8 +333,18 @@ attach(IOPCIDevice *device)
             // turns the assumption off and the gate falls back to blind sending.
             awdlAwSyncSched.assumeZero = true;
             awdlAwSyncSched.reset();
+            awdlAwSyncGate.resetAll();
+            awdlLqBaSkippedAway = 0;
+            awdlBaTxDelbaPending = false;
+            awdlBaTxDelbaRecoveries = 0;
             memset(awdlAwSyncAddr, 0, sizeof(awdlAwSyncAddr));
-            awdlAwSyncHeardUS = 0;
+            memset(awdlAwSyncPendingAddr, 0, sizeof(awdlAwSyncPendingAddr));
+            awdlAwSyncLastDataValid = false;
+            memset(awdlAwSyncLastDataAddr, 0, sizeof(awdlAwSyncLastDataAddr));
+            memset(awdlAwSyncLastDataSeq, 0, sizeof(awdlAwSyncLastDataSeq));
+            awdlAwSyncLastDataPresent = 0;
+            awdlAwSyncPendingCount = awdlAwSyncIgnored = 0;
+            awdlAwSyncHeardUS = awdlDataPeerPinnedUS = 0;
             awdlAwSyncSent = awdlAwSyncDefer = awdlAwSyncUnknown = 0;
             awdlAwSyncLate = awdlAwSyncReset = 0;
             if (awdlRocEnabled) {
@@ -291,10 +396,6 @@ extern bool itlAWDLIwmChannelPlan(uint8_t *, uint32_t *);
 
 namespace {
 constexpr uint32_t listenerMac = IWM_FW_CMD_ID_AND_COLOR(1, 0);
-// M1: aim this far into the peer's availability window, and never hold a frame
-// longer than one AW period waiting for the next one.
-constexpr uint64_t kAwSyncWindowUS = 2000;
-constexpr uint64_t kAwSyncMaxWaitUS = 8000;
 
 uint64_t iwm_awdl_now_us()
 {
@@ -303,6 +404,10 @@ uint64_t iwm_awdl_now_us()
     absolutetime_to_nanoseconds(absolute, &ns);
     return ns / 1000;
 }
+
+// -itlawdlunassoc: settle before the standalone listener is rebuilt after a Wi-Fi
+// scan; iwx's unassociated mode waits the same 500 ms (kAwdlUnassocIdleSettleUS).
+constexpr uint64_t kAwdlUnassocIdleSettleUS = 500000ULL;
 }
 
 #if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
@@ -318,38 +423,66 @@ extern volatile uint32_t itlAWDLSyncOn;
 extern volatile uint32_t itlAWDLAwStartFollowing;
 void itlAWDLBuildersUseIwm(bool);
 static uint32_t g_iwmAwStartLastEaw;
+static uint8_t g_iwmAwStartLastMaster[6] = {};
+static bool g_iwmAwStartLastClockValid = false;
 static bool g_iwmAwStartHaveLast = false, g_iwmAwOpen = false;
-static uint64_t g_iwmAwOpenStartUS = 0;
+static uint64_t g_iwmAwOpenStartUS = 0, g_iwmAwOpenEawUS = 0;
 
 bool itlAWDLAwStartIwm(uint8_t *out, uint64_t *nextInUS)
 {
     if (nextInUS)
         *nextInUS = 100000;
-    if (!out || !nextInUS || !g_iwmAwdl || !itlAWDLSyncOn)
+    ItlIwm *iwm = __atomic_load_n(&g_iwmAwdl, __ATOMIC_ACQUIRE);
+    if (!out || !nextInUS || !iwm || !itlAWDLSyncOn)
         return false;
-    ItlAWDL::PeerSchedule &s = g_iwmAwdl->iwmAwSyncSched();
     const uint64_t now = iwm_awdl_now_us();
-    // D7: the AW window is the listener's own AF clock, not the peer's. Real chips keep
-    // reporting AW starts every EAW while sync is enabled even when the peer has nothing to
-    // say; the peer's sync frames only phase-align the anchor. Gating on s.fresh() stalled
-    // the events for 20+ s stretches (kPeerScheduleStaleUS=2 s < the iPad's sync cadence)
-    // and IO80211AWDLPeerManager went straight back to its per-second "Did not get AW start
-    // event ... checking election" storm. Gate on calibration only: eawUS known means the
-    // period is learned; the anchor free-runs between frames.
-    if (!s.eawUS)
-        return false;
+    uint32_t eaw = 0;
     uint64_t into = 0;
-    const uint32_t eaw = s.eawAt(now, &into);
+    uint64_t eawUS = 0;
+    uint8_t masterAddr[6] = {};
+    uint8_t topMasterAddr[6] = {};
+    uint32_t following = 1;
+    ItlIwm::IwmElectionSnapshot snap{};
+    if (iwm->iwmAwdlElectionSnapshot(&snap) &&
+        snap.active && snap.runUS && now >= snap.runUS && now - snap.runUS <= 2000000ULL) {
+        const ItlAWDL::Clock c = snap.clockValid && snap.clock.eawUS ? snap.clock : ItlAWDL::ownClock();
+        if (memcmp(g_iwmAwStartLastMaster, snap.advert.master, 6) != 0 ||
+            g_iwmAwStartLastClockValid != snap.clockValid) {
+            g_iwmAwStartHaveLast = false;
+            memcpy(g_iwmAwStartLastMaster, snap.advert.master, 6);
+            g_iwmAwStartLastClockValid = snap.clockValid;
+        }
+        eawUS = c.eawUS;
+        eaw = ItlAWDL::clockEawAt(c, now, &into);
+        following = snap.following ? 1U : 0U;
+        memcpy(masterAddr, snap.advert.sync, 6);
+        memcpy(topMasterAddr, snap.advert.master, 6);
+    } else {
+        ItlAWDL::PeerSchedule &s = iwm->iwmAwSyncSched();
+        // D7: the AW window is the listener's own AF clock, not the peer's. Real chips keep
+        // reporting AW starts every EAW while sync is enabled even when the peer has nothing to
+        // say; the peer's sync frames only phase-align the anchor. Gating on s.fresh() stalled
+        // the events for 20+ s stretches (kPeerScheduleStaleUS=2 s < the iPad's sync cadence)
+        // and IO80211AWDLPeerManager went straight back to its per-second "Did not get AW start
+        // event ... checking election" storm. Gate on calibration only: eawUS known means the
+        // period is learned; the anchor free-runs between frames.
+        if (!s.eawUS)
+            return false;
+        eawUS = s.eawUS;
+        eaw = s.eawAt(now, &into);
+        memcpy(masterAddr, iwm->iwmAwSyncAddr(), 6);
+        memcpy(topMasterAddr, iwm->iwmAwSyncAddr(), 6);
+    }
     if (g_iwmAwStartHaveLast && eaw == g_iwmAwStartLastEaw) {
         // The glue clamps the timer to 200 ms, which fires early on long extended AWs:
         // nothing new to post, come back at the boundary.
-        *nextInUS = s.eawUS - into;
+        *nextInUS = eawUS - into;
         return false;
     }
     g_iwmAwStartHaveLast = true;
     g_iwmAwStartLastEaw = eaw;
     const uint64_t start = now - into;
-    *nextInUS = s.eawUS - into;
+    *nextInUS = eawUS - into;
     // macOS's own entry for this slot, as sanityCheckAWStart compares it; 0 stays 0.
     uint8_t plan[16] = {};
     uint32_t planVersion = 0;
@@ -359,9 +492,9 @@ bool itlAWDLAwStartIwm(uint8_t *out, uint64_t *nextInUS)
     const uint16_t seq = uint16_t(eaw * 4);
     out[0] = uint8_t(seq);
     out[1] = uint8_t(seq >> 8);
-    itlAWDLAwStartFollowing = 1;                          // we always follow the peer
-    memcpy(out + 0x08, g_iwmAwdl->iwmAwSyncAddr(), 6);    // Master
-    memcpy(out + 0x0e, g_iwmAwdl->iwmAwSyncAddr(), 6);    // TopMaster
+    itlAWDLAwStartFollowing = following;
+    memcpy(out + 0x08, masterAddr, 6);    // Master
+    memcpy(out + 0x0e, topMasterAddr, 6); // TopMaster
     const uint32_t ts = uint32_t(start);
     out[0x14] = uint8_t(ts >> 24);
     out[0x15] = uint8_t(ts >> 16);
@@ -374,17 +507,20 @@ bool itlAWDLAwStartIwm(uint8_t *out, uint64_t *nextInUS)
     memcpy(out + 0x20, &flags, 4);
     g_iwmAwOpen = true;
     g_iwmAwOpenStartUS = start;
+    g_iwmAwOpenEawUS = eawUS;
     return true;
 }
 
 bool itlAWDLAwEndIwm(uint8_t *out, size_t length)
 {
-    if (!out || length < 40 || !g_iwmAwdl || !g_iwmAwOpen)
+    ItlIwm *iwm = __atomic_load_n(&g_iwmAwdl, __ATOMIC_ACQUIRE);
+    if (!out || length < 40 || !iwm || !g_iwmAwOpen)
         return false;
-    ItlAWDL::PeerSchedule &s = g_iwmAwdl->iwmAwSyncSched();
-    if (!s.eawUS)
+    ItlAWDL::PeerSchedule &s = iwm->iwmAwSyncSched();
+    const uint64_t eawUS = g_iwmAwOpenEawUS ? g_iwmAwOpenEawUS : s.eawUS;
+    if (!eawUS)
         return false;
-    const uint64_t end = g_iwmAwOpenStartUS + s.eawUS;
+    const uint64_t end = g_iwmAwOpenStartUS + eawUS;
     const uint64_t now = iwm_awdl_now_us();
     if (now < end)
         return false;
@@ -400,6 +536,84 @@ bool itlAWDLAwEndIwm(uint8_t *out, size_t length)
     memcpy(out + 0x0c, &beacons, 4);
     g_iwmAwOpen = false;
     return true;
+}
+
+bool ItlIwm::iwmAwdlDataCounts(uint32_t *rxPkts, uint32_t *txPkts) const
+{
+    if (!rxPkts || !txPkts || dmaDetaching || !awdlBound || awdlBlocked || awdlBusy)
+        return false;
+    *rxPkts = __atomic_load_n(&com.sc_awdl_rx.data, __ATOMIC_RELAXED);
+    *txPkts = __atomic_load_n(&awdlTx.data, __ATOMIC_RELAXED);
+    return true;
+}
+
+unsigned ItlIwm::iwmAwdlDataPeers(ItlAWDL::DataPeer *out, unsigned max, uint64_t withinUS, uint64_t *nowUS) const
+{
+    if (!out || !max || !nowUS || dmaDetaching || !awdlBound || awdlBlocked || awdlBusy)
+        return 0;
+    const uint64_t now = iwm_awdl_now_us();
+    *nowUS = now;
+    return awdlDataActivity.snapshot(out, max, now, withinUS);
+}
+
+bool ItlIwm::iwmAwdlElectionSnapshot(IwmElectionSnapshot *out) const
+{
+    if (!out)
+        return false;
+    for (unsigned attempt = 0; attempt < 4; ++attempt) {
+        const uint32_t v1 = __atomic_load_n(&awdlElectSnapVer, __ATOMIC_ACQUIRE);
+        if (!v1)
+            return false;
+        if (v1 & 1)
+            continue;
+        IwmElectionSnapshot copy = awdlElectSnap;
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        const uint32_t v2 = __atomic_load_n(&awdlElectSnapVer, __ATOMIC_ACQUIRE);
+        if (v1 == v2) {
+            *out = copy;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool ItlIwm::iwmAwdlClockState(ItlAWDL::ElectionAdvert *advert, ItlAWDL::Clock *clock) const
+{
+    if (!advert || !clock || dmaDetaching || !awdlBound || awdlBlocked || awdlBusy || !awdlElectionEnabled)
+        return false;
+    IwmElectionSnapshot snap{};
+    if (!iwmAwdlElectionSnapshot(&snap) || !snap.active || !snap.runUS)
+        return false;
+    const uint64_t now = iwm_awdl_now_us();
+    if (now < snap.runUS || now - snap.runUS > 1000000ULL)
+        return false;
+    *advert = snap.advert;
+    *clock = snap.clockValid ? snap.clock : ItlAWDL::ownClock();
+    return true;
+}
+
+bool itlAWDLDataCountsIwm(uint32_t *rxPkts, uint32_t *txPkts)
+{
+    const ItlIwm *iwm = __atomic_load_n(&g_iwmAwdl, __ATOMIC_ACQUIRE);
+    return iwm ? iwm->iwmAwdlDataCounts(rxPkts, txPkts) : false;
+}
+
+unsigned itlAWDLDataPeersIwm(ItlAWDL::DataPeer *out, unsigned max, uint64_t withinUS, uint64_t *nowUS)
+{
+    const ItlIwm *iwm = __atomic_load_n(&g_iwmAwdl, __ATOMIC_ACQUIRE);
+    return iwm ? iwm->iwmAwdlDataPeers(out, max, withinUS, nowUS) : 0;
+}
+
+bool itlAWDLClockStateIwm(ItlAWDL::ElectionAdvert *advert, ItlAWDL::Clock *clock)
+{
+    const ItlIwm *iwm = __atomic_load_n(&g_iwmAwdl, __ATOMIC_ACQUIRE);
+    return iwm ? iwm->iwmAwdlClockState(advert, clock) : false;
+}
+
+bool itlAWDLIwmUmiEnabled()
+{
+    const ItlIwm *iwm = __atomic_load_n(&g_iwmAwdl, __ATOMIC_ACQUIRE);
+    return iwm ? iwm->iwmAwdlUmiActive() : false;
 }
 #endif
 
@@ -419,14 +633,15 @@ void ItlIwm::iwm_awdl_publish()
     {
         const uint64_t dbgNow = iwm_awdl_now_us();
         char dbg[160];
-        snprintf(dbg, sizeof(dbg), "flags=0x%x state=%u ready_ms=%lld cand=%u chan=%u blocked_ms=%lld stale_clears=%u lastscan_ms=%lld trig=%d",
+        snprintf(dbg, sizeof(dbg), "flags=0x%x state=%u ready_ms=%lld cand=%u chan=%u blocked_ms=%lld stale_clears=%u scan_ms=%lld wcl_scan=%d/%d busy=%d",
                  (unsigned)com.sc_flags, (unsigned)com.sc_ic.ic_state,
                  awdlReadyAt ? (long long)((int64_t)(awdlReadyAt - dbgNow) / 1000) : -1LL,
                  awdlCandidateChannel, iwm_awdl_station_channel(),
                  awdlScanBlockedSince ? (long long)((dbgNow - awdlScanBlockedSince) / 1000) : -1LL,
                  awdlStaleScanClears,
-                 awdlLastScanEndUS ? (long long)((int64_t)(dbgNow - awdlLastScanEndUS) / 1000) : -1LL,
-                 awdlScanTriggerPending ? 1 : 0);
+                 awdlScanHeldUS ? (long long)((int64_t)(dbgNow - awdlScanHeldUS) / 1000) : -1LL,
+                 com.sc_ic.ic_wcl_scan_requested ? 1 : 0, com.sc_ic.ic_wcl_join_requested ? 1 : 0,
+                 com.sc_ic.ic_awdl_data_busy ? 1 : 0);
         controller->setProperty("ITLAWDLCoexStandaloneDbg", dbg);
     }
     controller->setProperty("ITLAWDLCoexFaultReason", awdlFaultReason);
@@ -440,8 +655,10 @@ void ItlIwm::iwm_awdl_publish()
     controller->setProperty("ITLAWDLCoexAdds", awdlAdds, 32);
     controller->setProperty("ITLAWDLCoexRecovers", awdlRecovers, 32);
     controller->setProperty("ITLAWDLCoexTxopUS", awdlTxopUS, 32);
+    controller->setProperty("ITLAWDLCoexAggVo", (uint32_t)(awdlAggVo ? 1 : 0), 32);
     controller->setProperty("ITLAWDLCoexDataSeq", awdlDataSeq, 32);
     controller->setProperty("ITLAWDLCoexTxOnVo", (uint32_t)(awdlTxVo ? 1 : 0), 32);
+    controller->setProperty("ITLAWDLIwmFullPreset", awdlFullPreset);
     controller->setProperty("ITLAWDLIwmHt", awdlHtEnabled);
     controller->setProperty("ITLAWDLCoexRemoves", awdlRemoves, 32);
     controller->setProperty("ITLAWDLCoexFaults", awdlFaults, 32);
@@ -562,6 +779,108 @@ void ItlIwm::iwm_awdl_publish()
         iwm_awdl_tx_publish();
 }
 
+// Pin the active AirDrop data / ADDBA peer so foreign Apple devices in the
+// neighbourhood cannot hold awdlAwSyncAddr before or during a transfer.
+// Unanswered discovery probes are filtered out by callers; when a different
+// peer starts a real session after the current peer station goes quiet (>=2 s),
+// queue a safe command-gate peer station switch instead of locking it out.
+void ItlIwm::iwm_aw_sync_pin_peer(const uint8_t *peer, uint64_t nowUS, bool force, bool bigData)
+{
+    if (!awdlResyncOnSwitch || !peer || awdlPeerStaSwitching)
+        return;
+    if (!memcmp(peer, etheranyaddr, sizeof(awdlAwSyncAddr)) || (peer[0] & 1) ||
+        !memcmp(peer, com.sc_awdl_addr, sizeof(awdlAwSyncAddr)))
+        return;
+    if (awdlPeerStaCreated) {
+        if (memcmp(peer, awdlPeerStaAddr, sizeof(awdlPeerStaAddr)) == 0) {
+            awdlPeerStaLastDataUS = nowUS;
+            if (bigData)
+                awdlPeerStaLastBigUS = nowUS;
+            awdlPeerStaSwitchPending = false;
+            awdlPinCandCount = 0;
+            // Defensive self-heal: keep awdlAwSyncAddr aligned with the active
+            // peer station so rx.cpp matchesActivePeer cannot reject its ADDBA.
+            if (memcmp(awdlAwSyncAddr, awdlPeerStaAddr, sizeof(awdlAwSyncAddr)) != 0) {
+                memcpy(awdlAwSyncAddr, awdlPeerStaAddr, sizeof(awdlAwSyncAddr));
+                awdlAwSyncPendingCount = 0;
+                awdlAwSyncSched.reset();
+                awdlAwSyncGate.resetState();
+                ++awdlAwSyncReset;
+                g_iwmAwStartHaveLast = false;
+            }
+            awdlAwSyncHeardUS = nowUS;
+            awdlDataPeerPinnedUS = nowUS;
+            if (awdlAwSyncSched.valid) {
+                memcpy(awdlAwSyncLastDataAddr, awdlAwSyncAddr, sizeof(awdlAwSyncLastDataAddr));
+                memcpy(awdlAwSyncLastDataSeq, awdlAwSyncSched.channels, sizeof(awdlAwSyncLastDataSeq));
+                awdlAwSyncLastDataPresent = uint8_t(awdlAwSyncSched.presentEntries());
+                awdlAwSyncLastDataValid = true;
+            }
+            return;
+        }
+        const bool oldBigActive = awdlPeerStaLastBigUS && nowUS >= awdlPeerStaLastBigUS &&
+            nowUS - awdlPeerStaLastBigUS < 2000000ULL;
+        const bool oldQuiet = !awdlPeerStaLastDataUS || nowUS < awdlPeerStaLastDataUS ||
+            nowUS - awdlPeerStaLastDataUS >= 2000000ULL;
+        // Never yank sta_id=3 while its current peer is actively transferring bulk data.
+        if (oldBigActive)
+            return;
+        // If the old peer only sent small frames within 2 s, allow sustained bulk
+        // frames from a new peer to take over sta_id=3; ignore small/force probes.
+        if (!oldQuiet && !bigData)
+            return;
+        if (memcmp(peer, awdlPinCandAddr, sizeof(awdlPinCandAddr)) == 0)
+            ++awdlPinCandCount;
+        else {
+            memcpy(awdlPinCandAddr, peer, sizeof(awdlPinCandAddr));
+            awdlPinCandCount = 1;
+        }
+        if ((oldQuiet && force) || awdlPinCandCount >= (bigData ? 4U : 8U)) {
+            memcpy(awdlPeerStaSwitchAddr, peer, sizeof(awdlPeerStaSwitchAddr));
+            awdlPeerStaSwitchPending = true;
+            awdlPinCandCount = 0;
+        }
+        return;
+    }
+    if (memcmp(peer, awdlAwSyncAddr, sizeof(awdlAwSyncAddr)) != 0) {
+        const bool havePeer = memcmp(awdlAwSyncAddr, etheranyaddr, sizeof(awdlAwSyncAddr)) != 0;
+        const bool recentPin = havePeer && awdlDataPeerPinnedUS &&
+            nowUS >= awdlDataPeerPinnedUS && nowUS - awdlDataPeerPinnedUS < 3000000ULL;
+        if (!force && recentPin) {
+            if (memcmp(peer, awdlPinCandAddr, sizeof(awdlPinCandAddr)) == 0)
+                ++awdlPinCandCount;
+            else {
+                memcpy(awdlPinCandAddr, peer, sizeof(awdlPinCandAddr));
+                awdlPinCandCount = 1;
+            }
+            if (awdlPinCandCount < 4)
+                return;
+        }
+        memcpy(awdlAwSyncAddr, peer, sizeof(awdlAwSyncAddr));
+        awdlAwSyncPendingCount = 0;
+        awdlPinCandCount = 0;
+        awdlAwSyncSched.reset();
+        awdlAwSyncGate.resetState();
+        ++awdlAwSyncReset;
+        g_iwmAwStartHaveLast = false;
+        if (!awdlBaAccepted) {
+            awdlBaTried = false;
+            awdlBaAttempts = 0;
+            awdlBaNextTryUS = 0;
+        }
+    } else {
+        awdlPinCandCount = 0;
+    }
+    awdlAwSyncHeardUS = nowUS;
+    awdlDataPeerPinnedUS = nowUS;
+    if (awdlAwSyncSched.valid) {
+        memcpy(awdlAwSyncLastDataAddr, awdlAwSyncAddr, sizeof(awdlAwSyncLastDataAddr));
+        memcpy(awdlAwSyncLastDataSeq, awdlAwSyncSched.channels, sizeof(awdlAwSyncLastDataSeq));
+        awdlAwSyncLastDataPresent = uint8_t(awdlAwSyncSched.presentEntries());
+        awdlAwSyncLastDataValid = true;
+    }
+}
+
 // M1: learn the peer's own availability windows from its sync frames. The
 // listener has no timeline of its own today, so transmissions are blind; this
 // feeds the shared PeerSchedule from the same parser iwx uses.
@@ -580,41 +899,74 @@ void ItlIwm::iwm_aw_sync_note(const uint8_t *frame, size_t length, unsigned chan
         return;
     }
     if (memcmp(source, awdlAwSyncAddr, sizeof(awdlAwSyncAddr)) != 0) {
+        // -itlawdlresync: several AWDL devices in the neighbourhood flip this
+        // source several times a second (AwSyncResets, matching sequences with
+        // foreign channels). Every flip reset the schedule and replaced the
+        // peer's availability windows with another device's (2-4 entries on our
+        // channel), pausing TX and sending ADDBA requests to the wrong peer.
+        // Keep the known peer: ignore foreign sources while a live peer station
+        // or active data peer is pinned, or until 8 s of silence / 8 consecutive
+        // frames from the same new source.
+        const bool havePeer = memcmp(awdlAwSyncAddr, etheranyaddr, sizeof(awdlAwSyncAddr)) != 0;
+        const bool staPinned = awdlPeerStaCreated &&
+            memcmp(awdlPeerStaAddr, awdlAwSyncAddr, sizeof(awdlPeerStaAddr)) == 0;
+        const bool dataPinned = awdlDataPeerPinnedUS && nowUS >= awdlDataPeerPinnedUS &&
+            nowUS - awdlDataPeerPinnedUS < 10000000ULL;
+        const bool peerQuiet = !awdlAwSyncHeardUS || nowUS < awdlAwSyncHeardUS ||
+            nowUS - awdlAwSyncHeardUS > 8000000ULL;
+        if (awdlResyncOnSwitch && havePeer) {
+            if (staPinned || dataPinned || awdlPeerStaSwitching) {
+                ++awdlAwSyncIgnored;
+                return;
+            }
+            if (!peerQuiet) {
+                if (memcmp(source, awdlAwSyncPendingAddr, sizeof(awdlAwSyncPendingAddr)) == 0)
+                    ++awdlAwSyncPendingCount;
+                else {
+                    memcpy(awdlAwSyncPendingAddr, source, sizeof(awdlAwSyncPendingAddr));
+                    awdlAwSyncPendingCount = 1;
+                }
+                if (awdlAwSyncPendingCount < 8) {
+                    ++awdlAwSyncIgnored;
+                    return;
+                }
+            }
+        }
         memcpy(awdlAwSyncAddr, source, sizeof(awdlAwSyncAddr));
+        awdlAwSyncPendingCount = 0;
         awdlAwSyncSched.reset();
+        awdlAwSyncGate.resetState();
         ++awdlAwSyncReset;
         // D7: the EAW counter restarts at 0 after a reset; drop the old dedup state
         // so the first boundary of the new anchor posts immediately.
         g_iwmAwStartHaveLast = false;
+    } else {
+        awdlAwSyncPendingCount = 0;
     }
     awdlAwSyncSched.note(info, nowUS, uint8_t(channel));
     awdlAwSyncSched.notePeerFrame(nowUS, uint8_t(channel));
     awdlAwSyncHeardUS = nowUS;
+    if (awdlDataPeerPinnedUS && nowUS >= awdlDataPeerPinnedUS &&
+        nowUS - awdlDataPeerPinnedUS < 10000000ULL) {
+        memcpy(awdlAwSyncLastDataAddr, awdlAwSyncAddr, sizeof(awdlAwSyncLastDataAddr));
+        memcpy(awdlAwSyncLastDataSeq, awdlAwSyncSched.channels, sizeof(awdlAwSyncLastDataSeq));
+        awdlAwSyncLastDataPresent = uint8_t(awdlAwSyncSched.presentEntries());
+        awdlAwSyncLastDataValid = true;
+    }
 }
 
 // Returns true when the caller should hold the frame: the peer is known, its
 // schedule is fresh, and we are outside its window. Anything unknown lets the
 // frame go out exactly as it does today, so this can never be worse than blind.
-bool ItlIwm::iwm_aw_sync_wait(uint64_t nowUS, uint64_t *waitUS, bool dozing)
+bool ItlIwm::iwm_aw_sync_wait(uint64_t nowUS, uint64_t *waitUS, bool dozing, bool allowAwayPause)
 {
     if (!awdlAwSyncEnabled || !waitUS)
         return false;
-    // Same gate iwx uses: away entries and "on our channel but past the first
-    // window" are both worth waiting for, within the cap below.
-    // D9: dozing is only true when the peer is idle. During bulk data the peer
-    // is receiving continuously and is awake across its whole on-channel AW, so
-    // the 2 ms awake-start window must not be applied (it held ~55% of ticks).
-    const auto gate = awdlAwSyncSched.sendGate(nowUS, dozing, kAwSyncWindowUS);
-    if (gate == ItlAWDL::PeerSchedule::SendGate::Open)
-        return false;
-    const uint64_t wait = awdlAwSyncSched.usUntilPresentAw(nowUS, false);
-    if (wait == 0 || wait > kAwSyncMaxWaitUS) {
-        ++awdlAwSyncLate;
-        return false;
-    }
-    *waitUS = wait;
-    ++awdlAwSyncDefer;
-    return true;
+    const bool held = awdlAwSyncGate.shouldWait(awdlAwSyncSched, nowUS, waitUS,
+        dozing, allowAwayPause);
+    awdlAwSyncDefer = awdlAwSyncGate.defer;
+    awdlAwSyncLate = awdlAwSyncGate.late;
+    return held;
 }
 
 void ItlIwm::iwm_aw_sync_publish()
@@ -638,7 +990,37 @@ void ItlIwm::iwm_aw_sync_publish()
     controller->setProperty("ITLAWDLIwmAwSyncDefer", awdlAwSyncDefer, 32);
     controller->setProperty("ITLAWDLIwmAwSyncUnknown", awdlAwSyncUnknown, 32);
     controller->setProperty("ITLAWDLIwmAwSyncLate", awdlAwSyncLate, 32);
+    controller->setProperty("ITLAWDLIwmAwSyncAwayPauses", awdlAwSyncGate.awayPauses, 32);
+    controller->setProperty("ITLAWDLIwmAwSyncAwayDefer", awdlAwSyncGate.awayDefer, 32);
+    controller->setProperty("ITLAWDLIwmAwSyncAwayForced", awdlAwSyncGate.awayForced, 32);
+    controller->setProperty("ITLAWDLIwmAwSyncBulkActive", awdlAwSyncGate.bulk.active);
+    controller->setProperty("ITLAWDLIwmAwSyncBulkChanges", awdlAwSyncGate.bulk.changes, 32);
     controller->setProperty("ITLAWDLIwmAwSyncResets", awdlAwSyncReset, 32);
+    controller->setProperty("ITLAWDLIwmAwSyncIgnored", awdlAwSyncIgnored, 32);
+    controller->setProperty("ITLAWDLIwmAwSyncPendingCnt", awdlAwSyncPendingCount, 32);
+    char syncPeer[20] = {};
+    snprintf(syncPeer, sizeof(syncPeer), "%02x:%02x:%02x:%02x:%02x:%02x",
+        awdlAwSyncAddr[0], awdlAwSyncAddr[1], awdlAwSyncAddr[2],
+        awdlAwSyncAddr[3], awdlAwSyncAddr[4], awdlAwSyncAddr[5]);
+    controller->setProperty("ITLAWDLIwmAwSyncPeer", syncPeer);
+    if (awdlAwSyncLastDataValid) {
+        char lastDataPeer[20] = {};
+        snprintf(lastDataPeer, sizeof(lastDataPeer), "%02x:%02x:%02x:%02x:%02x:%02x",
+            awdlAwSyncLastDataAddr[0], awdlAwSyncLastDataAddr[1], awdlAwSyncLastDataAddr[2],
+            awdlAwSyncLastDataAddr[3], awdlAwSyncLastDataAddr[4], awdlAwSyncLastDataAddr[5]);
+        char lastDataSeq[64] = {};
+        size_t lastUsed = 0;
+        for (unsigned k = 0; k < 16 && lastUsed + 4 < sizeof(lastDataSeq); ++k)
+            lastUsed += size_t(snprintf(lastDataSeq + lastUsed, sizeof(lastDataSeq) - lastUsed,
+                                        k ? " %u" : "%u", unsigned(awdlAwSyncLastDataSeq[k])));
+        controller->setProperty("ITLAWDLIwmAwSyncLastDataPeer", lastDataPeer);
+        controller->setProperty("ITLAWDLIwmAwSyncLastDataSeq", lastDataSeq);
+        controller->setProperty("ITLAWDLIwmAwSyncLastDataPresent", uint32_t(awdlAwSyncLastDataPresent), 32);
+    } else {
+        controller->setProperty("ITLAWDLIwmAwSyncLastDataPeer", "none");
+        controller->setProperty("ITLAWDLIwmAwSyncLastDataSeq", "none");
+        controller->setProperty("ITLAWDLIwmAwSyncLastDataPresent", uint32_t(0), 32);
+    }
 }
 
 void ItlIwm::iwm_awdl_timeout(void *arg)
@@ -1449,6 +1831,7 @@ void ItlIwm::iwm_awdl_fault(int error, bool firmwareInterrupt, const char *reaso
         return;
     awdlBlocked = true;
     awdlStandaloneBound = false;
+    com.sc_ic.ic_awdl_data_busy = false;
     ++awdlFaults;
     awdlLastError = error;
     awdlFaultReason = reason ? reason : (firmwareInterrupt ? "firmware-error" : "command-error");
@@ -1470,20 +1853,16 @@ void ItlIwm::iwm_awdl_reset()
     task_del(com.sc_nswq, &awdlTask);
     awdlBusy = awdlBound = awdlMacAdded = false;
     awdlStandaloneBound = false;
+    com.sc_ic.ic_awdl_data_busy = false;
     awdlStandalonePhyDirty = false;
     awdlStandaloneChannel = 0;
     awdlReadyAt = awdlPublishAt = 0;
     awdlScanBlockedSince = 0;
-    // Keep awdlLastScanEndUS across a reset: iwm_init() begins a scan right
-    // after iwm_init_hw()'s stop_device reset, and with the timestamp gone that
-    // scan is a real firmware scan, which is exactly the one that can wedge with
-    // a lost scan-complete while the standalone listener is being torn down.
-    // Preserving the last end time makes iwm_scan() hold that init scan back and
-    // report a synthetic SCAN_DONE instead.
+    // -itlawdlunassoc: no scan hold across a reset. iwm_init() begins a real
+    // firmware scan right after stop_device, and the idle-scan flag pauses the
+    // S_SCAN loop afterwards, so the standalone listener is rebuilt by the tick
+    // once the scan is over.
     awdlScanHeldUS = 0;
-    awdlScanTriggerPending = false;
-    awdlScanTriggerAtUS = 0;
-    awdlRealScanRequested = false;
     awdlBigTxUS = awdlBigRxUS = 0;
     if (awdlRocEnabled) {
         awdlRocStarts += awdlRoc.starts;
@@ -1540,6 +1919,7 @@ int ItlIwm::iwm_awdl_remove()
     ++awdlRemoves;
     awdlMacAdded = awdlBound = false;
     awdlStandaloneBound = false;
+    com.sc_ic.ic_awdl_data_busy = false;
     awdlStandalonePhyDirty = false;
     com.sc_awdl_channel = 0;
     com.sc_awdl_rx.peers = {};
@@ -1591,62 +1971,31 @@ void ItlIwm::iwm_awdl_tick()
     const uint64_t now = iwm_awdl_now_us();
     const unsigned associated = iwm_awdl_associated_channel();
 #if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
-    // -itlawdlunassoc: keep Wi-Fi usable with no network joined. While the
-    // standalone listener is idle, tear it down and let one real firmware scan
-    // run every 20 s so the Mac can discover/join networks; skip the scan while
-    // AirDrop data is moving so transfers are not cut off. While a scan is being
-    // held back, complete pending WCL scan requests right away so macOS does not
-    // sit in "scanning" state for 20 s (that blocks AirDrop).
+    // -itlawdlunassoc: mirror iwx's unassociated AWDL mode (#186). No network
+    // joined: the standalone listener parks on its AWDL channel (149) and
+    // ic_awdl_unassoc_idle_scan pauses net80211's endless S_SCAN loop in
+    // ieee80211_end_scan(), so the radio stays on 149 for offline AirDrop and no
+    // ~3 s firmware scan tears the listener down behind its back.
+    // Wi-Fi stays on demand: a WCL scan or join makes iwm_newstate_task() tear
+    // the listener down and run one real firmware scan; this tick rebuilds the
+    // listener after the scan when still unassociated. While AirDrop data is
+    // moving, mark the interface busy so WCL defers undirected background scans
+    // (startWCLScan) instead of cutting the transfer off; directed SSID scans
+    // and joins still go through.
     if (awdlStandaloneEnabled && !associated) {
-        const bool holding = awdlLastScanEndUS && now - awdlLastScanEndUS < 20000000ULL;
-        // A scan that never completes (lost SCAN_COMPLETE or iwm_umac_scan()
-        // failing before SCANNING is set) must not wedge the trigger flag: once
-        // held the trigger drops it regardless of `holding`, otherwise `due`
-        // stays blocked by a stale pending flag forever and Wi-Fi never scans.
-        if (awdlScanTriggerPending && now - awdlScanTriggerAtUS > 8000000ULL)
-            awdlScanTriggerPending = false;
-        if (holding && !(com.sc_flags & (IWM_FLAG_SCANNING | IWM_FLAG_BGSCAN)) &&
-            com.sc_ic.ic_wcl_scan_requested && com.sc_ic.ic_state == IEEE80211_S_SCAN &&
-            com.sc_ic.ic_event_handler)
-            (*com.sc_ic.ic_event_handler)(&com.sc_ic, IEEE80211_EVT_SCAN_DONE, NULL);
-        const bool due = !awdlLastScanEndUS || now - awdlLastScanEndUS >= 20000000ULL;
-        if (due && !awdlScanTriggerPending &&
-            !(com.sc_flags & (IWM_FLAG_SCANNING | IWM_FLAG_BGSCAN)) &&
-            (com.sc_ic.ic_state == IEEE80211_S_SCAN || com.sc_ic.ic_state == IEEE80211_S_INIT)) {
-            const bool txActive = awdlBigTxUS && now - awdlBigTxUS < 3000000ULL;
-            const bool rxActive = awdlBigRxUS && now - awdlBigRxUS < 3000000ULL;
-            if (!txActive && !rxActive) {
-                if (awdlBound && awdlStandaloneBound) {
-                    if (!awdlBusy && !awdlBlocked && iwm_awdl_remove() == 0) {
-                        awdlReadyAt = 0;
-                        iwm_awdl_arm(1);
-                    } else {
-                        // teardown is busy/failed: keep the tick alive so the
-                        // next pass can retry instead of silently stopping.
-                        iwm_awdl_arm(250);
-                    }
-                    return;
-                }
-                awdlRealScanRequested = true;
-                awdlScanTriggerPending = true;
-                awdlScanTriggerAtUS = now;
-                // Drivers override ic->ic_newstate with iwm_newstate(), which
-                // schedules newstate_task -> iwm_scan() and starts the real
-                // firmware scan. sc_newstate is net80211's bookkeeping only and
-                // never starts a scan (SCAN->SCAN just sends a probe request).
-                com.sc_ic.ic_newstate(&com.sc_ic, IEEE80211_S_SCAN, -1);
-                // The ~3 s firmware scan runs asynchronously. Keep ticking so the
-                // listener is rebuilt (and debug state keeps publishing) when the
-                // scan completes; without this the tick dies here forever and the
-                // standalone listener never comes back after its first scan.
-                iwm_awdl_arm(250);
-                return;
-            }
-        }
+        const bool txActive = awdlBigTxUS && now - awdlBigTxUS < 3000000ULL;
+        const bool rxActive = awdlBigRxUS && now - awdlBigRxUS < 3000000ULL;
+        const bool txRecent = awdlTxEnabled && awdlTx.lastData && now - awdlTx.lastData < 3000000ULL;
+        com.sc_ic.ic_awdl_data_busy = awdlStandaloneBound && (txActive || rxActive || txRecent);
+    } else {
+        com.sc_ic.ic_awdl_data_busy = false;
     }
 #endif
     const unsigned channel = iwm_awdl_station_channel();
     const unsigned home = awdlRocEnabled ? associated : channel;
+    // WCL has a scan or join waiting for a real firmware scan: do not bind the
+    // standalone listener under it (iwx holds the listener off the same way).
+    const bool wclPending = com.sc_ic.ic_wcl_scan_requested || com.sc_ic.ic_wcl_join_requested;
     uint8_t address[IEEE80211_ADDR_LEN] = {};
     const bool addressReady = home && itlAWDLIwmAddress(getController(), address) &&
         memcmp(address, etheranyaddr, sizeof(address)) && !IEEE80211_IS_MULTICAST(address) &&
@@ -1697,7 +2046,7 @@ void ItlIwm::iwm_awdl_tick()
             struct ieee80211_channel *chan = &com.sc_ic.ic_channels[com.sc_awdl_channel];
             if (chan->ic_freq) {
                 awdlStandalonePhyResult = iwm_phy_ctxt_update(&com,
-                    &com.sc_phyctxt[0], chan, 1, 1, 0);
+                    &com.sc_phyctxt[0], chan, awdlMimo2x2 ? 2 : 1, awdlMimo2x2 ? 2 : 1, 0);
                 if (awdlStandalonePhyResult) {
                     iwm_awdl_fault(awdlStandalonePhyResult);
                     return;
@@ -1750,7 +2099,11 @@ void ItlIwm::iwm_awdl_tick()
     } else if (!awdlBound) {
         if (!awdlReadyAt || awdlCandidateChannel != channel ||
             memcmp(address, awdlCandidateAddr, sizeof(address))) {
-            awdlReadyAt = now + ItlIwmAWDL::settleUS;
+            // -itlawdlunassoc: after a scan tears the standalone listener down,
+            // rebuild it after the short settle iwx uses (500 ms), not the 5 s
+            // channel-change settle, so offline AirDrop comes back quickly.
+            awdlReadyAt = now + (awdlStandaloneEnabled && associated == 0
+                ? kAwdlUnassocIdleSettleUS : ItlIwmAWDL::settleUS);
             awdlCandidateChannel = channel;
             IEEE80211_ADDR_COPY(awdlCandidateAddr, address);
         }
@@ -1766,6 +2119,8 @@ void ItlIwm::iwm_awdl_tick()
                 awdlScanBlockedSince = now;
             else if (now - awdlScanBlockedSince > 8000000ULL) {
                 com.sc_flags &= ~(IWM_FLAG_SCANNING | IWM_FLAG_BGSCAN);
+                com.sc_ic.ic_wcl_scan_in_progress = false;
+                awdlScanHeldUS = 0;
                 if (com.sc_ic.ic_state == IEEE80211_S_SCAN)
                     com.sc_ic.ic_state = IEEE80211_S_INIT;
                 awdlScanBlockedSince = 0;
@@ -1775,7 +2130,8 @@ void ItlIwm::iwm_awdl_tick()
             awdlScanBlockedSince = 0;
         }
         const bool canBind = now >= awdlReadyAt &&
-            !(com.sc_flags & (IWM_FLAG_SCANNING | IWM_FLAG_BGSCAN));
+            !(com.sc_flags & (IWM_FLAG_SCANNING | IWM_FLAG_BGSCAN)) &&
+            (!standalone || !wclPending);
         struct ieee80211_channel *standaloneChan = nullptr;
         if (canBind && standalone) {
             standaloneChan = &com.sc_ic.ic_channels[channel];
@@ -1789,9 +2145,24 @@ void ItlIwm::iwm_awdl_tick()
             if (standalone) {
                 // No station MAC exists: put the idle station PHY on the AWDL
                 // channel and bind only the listener MAC to it.
-                if (com.sc_phyctxt[0].channel != standaloneChan) {
+                // For channel 149 with VHT80, describe the 80 MHz block
+                // (primary 149, center 5775) before updating the PHY context.
+                // ni_chan must also point at this channel first, because the
+                // PHY command computes ctrl_pos from the channel struct.
+                const bool standaloneVht80 = standaloneChan &&
+                    ieee80211_chan2ieee(&com.sc_ic, standaloneChan) == 149 &&
+                    awdlVht80 && awdlMimo2x2;
+                if (standaloneChan) {
+                    standaloneChan->ic_center_freq1 = standaloneVht80 ? 5775 : standaloneChan->ic_freq;
+                    if (com.sc_ic.ic_bss) {
+                        com.sc_ic.ic_bss->ni_chan = standaloneChan;
+                        com.sc_ic.ic_bss->ni_chw = standaloneVht80
+                            ? IEEE80211_CHAN_WIDTH_80 : IEEE80211_CHAN_WIDTH_20;
+                    }
+                }
+                if (com.sc_phyctxt[0].channel != standaloneChan || awdlVht80) {
                     awdlStandalonePhyResult = iwm_phy_ctxt_update(&com,
-                        &com.sc_phyctxt[0], standaloneChan, 1, 1, 0);
+                        &com.sc_phyctxt[0], standaloneChan, awdlMimo2x2 ? 2 : 1, awdlMimo2x2 ? 2 : 1, 0);
                     if (awdlStandalonePhyResult) {
                         iwm_awdl_fault(awdlStandalonePhyResult);
                         return;
@@ -1799,8 +2170,6 @@ void ItlIwm::iwm_awdl_tick()
                 } else {
                     awdlStandalonePhyResult = 0;
                 }
-                if (com.sc_ic.ic_bss)
-                    com.sc_ic.ic_bss->ni_chan = standaloneChan;
                 awdlStationMac = IWM_FW_CTXT_INVALID;
                 awdlPhy = IWM_FW_CMD_ID_AND_COLOR(com.sc_phyctxt[0].id, com.sc_phyctxt[0].color);
                 awdlStandaloneBound = true;
@@ -1845,6 +2214,24 @@ void ItlIwm::iwm_awdl_tick()
         }
     }
     if (awdlTxEnabled && iwm_awdl_active(&com)) {
+        if (awdlPeerStaSwitchPending && awdlPeerStaCreated && !awdlPeerStaSwitching) {
+            const int swResult = iwm_awdl_peer_sta_switch(&com);
+            if (swResult && swResult != ECANCELED) {
+                iwm_awdl_fault(swResult);
+                return;
+            }
+            if (!iwm_awdl_active(&com))
+                return;
+        }
+        if (awdlBaEnabled && awdlBaTxDelbaPending) {
+            const int delbaResult = iwm_awdl_ba_tx_delba_recover(&com);
+            if (delbaResult && delbaResult != ECANCELED) {
+                iwm_awdl_fault(delbaResult);
+                return;
+            }
+            if (!iwm_awdl_active(&com))
+                return;
+        }
         const int baResult = awdlBaEnabled ? iwm_awdl_ba_request(&com) : 0;
         (void)baResult;
         if (awdlBaEnabled && awdlBaAccepted && !awdlBaStaApplied)
@@ -1908,6 +2295,7 @@ releaseAll()
     XYLog("%s\n", __FUNCTION__);
     pci_intr_handle *intrHandler = com.ih;
 #if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
+    iwm_awdl_rx_reorder_reset();
     if (awdlTimer)
         timeout_free(&awdlTimer);
 #endif
@@ -1987,6 +2375,7 @@ void ItlIwm::
 clearScanningFlags()
 {
     com.sc_flags &= ~(IWM_FLAG_SCANNING | IWM_FLAG_BGSCAN);
+    com.sc_ic.ic_wcl_scan_in_progress = false;
 }
 
 IOReturn ItlIwm::
