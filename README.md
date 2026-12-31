@@ -18,7 +18,7 @@
 
 - Test from a USB stick with a copy of your EFI, never your only working one.
 - Run the [compatibility checker](#will-it-work-on-my-hackintosh) first.
-- **Before you update macOS, boot once without `-btleadv` and its other flags (`-btleadvnodupfilter`, `-btleadvlocalkeys`, `-btleadvirklist`, `-btleadvswirk`).** Otherwise an incremental update can fail.
+- **Before you update macOS, boot once without `-btleadv` and its other flags (`-btleadvnodupfilter`, `-btleadvlocalkeys`, `-btleadvirklist`, `-btleadvswirk`, `-btleadvwakerestart`).** Otherwise an incremental update can fail.
 
 ## What works
 
