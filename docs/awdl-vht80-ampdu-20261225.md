@@ -8,7 +8,7 @@ leave default behavior unchanged when disabled.
 - `-itlawdliwmfull` — one-shot preset enabling the full iwm AWDL stack below
   (still respects opt-out flags such as `-itlawdlnounassoc`, `-itlawdlnostep`,
   `-itlawdlnostbc`, `-itlawdlnoreorder`, `-itlawdlnoelect`, `-itlawdlnoumi`,
-  `-itlawdlnorxba`).
+  `-itlawdlnorxba`, `-itlawdlnohwpa`).
 - `-itlawdliwm` — iwm AWDL backend.
 - `-itlawdliwm2x2` — 2x2 MIMO station flags (`-itlawdliwm2ssadv` advertises 2SS
   capabilities in AWDL sync/MI frames).
@@ -36,15 +36,23 @@ leave default behavior unchanged when disabled.
      `ctrl_pos` from the target channel rather than `ic_bss->ni_chan`.
    - Drop non-AWDL management/control frames from the listener context so
      neighbor frames cannot corrupt station RSSI or sequence tracking.
-2. **Dedicated Peer STA, TX A-MPDU & BA-Driven LQ Rate Stepper**:
+2. **Dedicated Peer STA, TX A-MPDU, Hardware Away Pause & BA-Driven LQ Stepper**:
    - Port of LLuptak's NekoDrop PR #729 architecture (`sta_id 3`, aggregate
      queue, LQ table bound to peer STA; monitor STA/queue kept for action and
      group frames).
    - Process AWDL peer-station BA notifications before `ic_state != S_RUN`,
      start BA windows at sequence 0, and recover cleanly from peer TX DELBA.
-   - LDPC-first VHT80 LQ ladder (`AWDLIwmTxRate.hpp`) probing across 2SS and
-     1SS STBC / antenna-alternated profiles based on BA ACK% with bounded
-     re-probe.
+   - Unlock default A-MPDU aggregation limit from `32` to `63` (aligned with
+     `LINK_QUAL_AGG_FRAME_LIMIT_DEF`, still capped by the peer's ADDBA
+     `baPeerWindow`), and tighten `awdlAggQueue` depth cap to `128` (or
+     `baPeerWindow` when `<64`) to match `hal_iwx` and reduce bufferbloat.
+   - Toggle `IWM_STA_FLG_DISABLE_TX` on peer STA (`sta_id 3`) during explicit
+     foreign-channel Away windows (`-itlawdlnohwpa` opts out) with `15 ms`
+     post-Away BA grace so queued A-MPDUs stop firing into an absent peer.
+   - LDPC-first VHT80 LQ ladder (`AWDLIwmTxRate.hpp`) aligned with `rs.cpp`
+     (2 retries per primary 2SS MCS, adding 2SS MCS7..5 SGI and 2SS MCS6..4 LGI
+     steps, 1SS STBC / antenna-alternated fallbacks, and re-probe wrap back to
+     `startStep` when a 1SS step degrades).
 3. **Peer-STA Bulk Protection & Multi-TID RX Block Ack**:
    - `iwm_aw_sync_pin_peer()` protects an active bulk transfer peer (`>=500 B`
      frames within 2 s) from preemption by neighbor probes or ADDBA requests,
@@ -75,12 +83,16 @@ leave default behavior unchanged when disabled.
 | 2026-12-25, associated AP | Mac -> iPad | — | ~15.7–17.1 MB/s | `Faults=0`, TX BA acked |
 | 2026-12-31, no AP, dense env (`-itlawdliwmfull`) | iPhone 17 -> Mac | 334.7 MB | **~26.2 MB/s** (~25.0 MiB/s, 12.76 s) | `Faults=0`, `RxBaSeen/Answers=10/10`, `RxBaIgnored=0`, `RxReorder=99.96%`, `ElectionPinned=2` |
 | 2026-12-31, no AP, dense env (`-itlawdliwmfull`) | Mac -> iPhone 17 | 334.4 MB | **~10.0 MB/s** (~9.6 MiB/s, 33.30 s) | `Faults=0`, `TxAggBaAcked=228538/363485` (62.9%), `LqStep=6` |
+| 2026-12-31, no AP, dense env (`-itlawdliwmfull`, HW pause + agg63 + rs-aligned 2SS LQ) | Mac -> iPhone 17 | 334.5 MB | **~16.7 MB/s** (~15.94 MiB/s, 20.01 s) | `Faults=0`, `TxAggBaMax=63`, `PeerTxHwPauses/Resumes=39/39` (`Err=0`), `TxDelba=2`, `LqStep=3` (68%) |
+| 2026-12-31, no AP, dense env (`-itlawdliwmfull`, HW pause + agg63 + rs-aligned 2SS LQ) | iPhone 17 -> Mac | 334.4 MB | **~29.1 MB/s** (~27.72 MiB/s, 11.50 s) | `Faults=0`, `RxBaSeen/Answers=4/4`, `RxBaIgnored=0`, `RxReorderReleased=100%`, `ElectionPinned=48` |
 
 ## Key diagnostics (`ioreg`)
 
-- TX BA / LQ: `ITLAWDLIwmTxAggBaAcked`, `ITLAWDLIwmTxAggQueued`,
-  `ITLAWDLIwmLqLastStepStats`, `ITLAWDLIwmBaTxDelbaSeen`,
-  `ITLAWDLIwmBaTxDelbaRecoveries`.
+- TX BA / LQ / HW Pause: `ITLAWDLIwmTxAggBaAcked`, `ITLAWDLIwmTxAggBaMax`,
+  `ITLAWDLIwmTxAggQueued`, `ITLAWDLIwmLqLastStepStats`,
+  `ITLAWDLIwmBaTxDelbaSeen`, `ITLAWDLIwmBaTxDelbaRecoveries`,
+  `ITLAWDLIwmBaPeerWindow`, `ITLAWDLIwmPeerTxHwPauses`,
+  `ITLAWDLIwmPeerTxHwResumes`, `ITLAWDLIwmPeerTxHwPauseErrors`.
 - RX BA / Reorder: `ITLAWDLIwmRxBaSeen`, `ITLAWDLIwmRxBaAnswers`,
   `ITLAWDLIwmRxBaIgnored`, `ITLAWDLIwmRxBaTidMask`,
   `ITLAWDLIwmRxReorderDirect`, `ITLAWDLIwmRxReorderBuffered`,

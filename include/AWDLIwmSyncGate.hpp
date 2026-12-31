@@ -25,7 +25,7 @@ struct IwmAwSyncGate {
     static constexpr uint64_t kAwWindowUS = 2000;
     static constexpr uint64_t kDozeMaxWaitUS = 8000;
     static constexpr uint64_t kAwayMaxWaitUS = 75000;
-    static constexpr uint64_t kAwayBaGraceUS = 5000;
+    static constexpr uint64_t kAwayBaGraceUS = 15000;
 
     bool awayActive = false;
     bool awayExhausted = false;

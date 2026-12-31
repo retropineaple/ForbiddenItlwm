@@ -100,14 +100,15 @@ void testDataInfraIdleCrossesChannel6Cleanly() {
     assert(gate.awayForced == 0);
     assert(gate.late == 0);
 
-    // Immediately after returning to ch 149 (+0.5 ms after late margin):
-    // send gate opens, while BA skip grace still protects in-flight BAs for 5 ms.
+    // Immediately after returning to ch 149 (+0.5 ms and +10 ms after late margin):
+    // send gate opens, while BA skip grace still protects in-flight BAs for 15 ms.
     const uint64_t justBack = awayEnd + 500;
     assert(!gate.shouldWait(sched, justBack, &waitUS, false, true));
     assert(!gate.awayActive);
     assert(gate.shouldSkipBaForAway(sched, justBack));
+    assert(gate.shouldSkipBaForAway(sched, gate.lastAwayUS + 10000));
 
-    // After the 5 ms grace expires, BA notifications feed the stepper again.
+    // After the 15 ms grace expires, BA notifications feed the stepper again.
     const uint64_t settledBack = gate.lastAwayUS + IwmAwSyncGate::kAwayBaGraceUS + 1000;
     assert(!gate.shouldWait(sched, settledBack, &waitUS, false, true));
     assert(!gate.shouldSkipBaForAway(sched, settledBack));

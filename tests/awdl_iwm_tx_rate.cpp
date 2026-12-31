@@ -12,11 +12,15 @@ uint8_t rateAnt(uint32_t rnf) {
 void testLqTables() {
     using namespace ItlAWDL;
 
-    // Step 0 default: VHT80 2SS MCS9 SGI LDPC = 0x0c00f019, 1SS fallback alternates A<->B.
+    // Step 0 default: VHT80 2SS MCS9,8,7 SGI LDPC (2 retries each, mirroring rs.cpp),
+    // followed by 1SS fallback alternating A<->B.
     const auto s0 = buildAwdlLqTable(true, true, 0x3, false, 0);
     assert(s0.rates[0] == 0x0c00f019U);
-    assert(s0.rates[1] == 0x0c00f018U);
-    assert(s0.rates[2] == 0x0c00f017U);
+    assert(s0.rates[1] == 0x0c00f019U);
+    assert(s0.rates[2] == 0x0c00f018U);
+    assert(s0.rates[3] == 0x0c00f018U);
+    assert(s0.rates[4] == 0x0c00f017U);
+    assert(s0.rates[5] == 0x0c00f017U);
     assert(s0.mimoDelim == 6);
     assert(!s0.allowStbc1ss);
     assert(s0.primaryAnt == 1);
@@ -30,65 +34,69 @@ void testLqTables() {
     assert(s0Bcc.rates[0] == 0x0400f019U);
     assert((s0Bcc.rates[0] & kIwmRateMcsLdpcMsk) == 0);
 
-    // Step 1: VHT80 2SS MCS7 LGI LDPC (no SGI bit).
+    // Step 1: VHT80 2SS MCS7,6,5 SGI LDPC (2 retries each, 650 Mbps golden 2SS step).
     const auto s1 = buildAwdlLqTable(true, true, 0x3, false, 1);
     assert((s1.rates[0] & kIwmRateMcsVhtMsk) != 0);
     assert((s1.rates[0] & kIwmRateMcsLdpcMsk) != 0);
-    assert((s1.rates[0] & kIwmRateMcsSgiMsk) == 0);
+    assert((s1.rates[0] & kIwmRateMcsSgiMsk) != 0);
     assert((s1.rates[0] & 0x1fU) == 0x17U); // NSS2 MCS7
-    assert(s1.mimoDelim == 4);
+    assert(s1.rates[1] == s1.rates[0]);
+    assert((s1.rates[2] & 0x1fU) == 0x16U); // NSS2 MCS6
+    assert((s1.rates[4] & 0x1fU) == 0x15U); // NSS2 MCS5
+    assert(s1.mimoDelim == 6);
     assert(!s1.allowStbc1ss);
 
-    // Step 2: VHT80 1SS MCS9 SGI LDPC + STBC (A<->B alternation).
-    const auto s2 = buildAwdlLqTable(true, true, 0x3, false, 2, true);
-    assert(s2.mimoDelim == 0);
-    assert(s2.allowStbc1ss);
-    assert(s2.primaryAnt == 1);
+    // Step 2: VHT80 2SS MCS6,5,4 LGI LDPC (2 retries each, no SGI bit).
+    const auto s2 = buildAwdlLqTable(true, true, 0x3, false, 2);
     assert((s2.rates[0] & kIwmRateMcsVhtMsk) != 0);
     assert((s2.rates[0] & kIwmRateMcsLdpcMsk) != 0);
-    assert((s2.rates[0] & kIwmRateMcsSgiMsk) != 0);
-    assert((s2.rates[0] & 0x3fU) == 0x09U); // 1SS MCS9
-    assert(rateAnt(s2.rates[0]) == 1);
-    assert(rateAnt(s2.rates[1]) == 2);
-    assert(rateAnt(s2.rates[2]) == 1);
+    assert((s2.rates[0] & kIwmRateMcsSgiMsk) == 0);
+    assert((s2.rates[0] & 0x1fU) == 0x16U); // NSS2 MCS6
+    assert(s2.rates[1] == s2.rates[0]);
+    assert(s2.mimoDelim == 6);
+    assert(!s2.allowStbc1ss);
 
-    // Step 2 with stbcAllowed=false (-itlawdlnostbc).
-    const auto s2NoStbc = buildAwdlLqTable(true, true, 0x3, false, 2, false);
-    assert(!s2NoStbc.allowStbc1ss);
-
-    // Step 3: VHT80 1SS MCS8 SGI LDPC + STBC (A<->B toggle).
+    // Step 3: VHT80 1SS MCS9 SGI LDPC + STBC (A<->B alternation).
     const auto s3 = buildAwdlLqTable(true, true, 0x3, false, 3, true);
     assert(s3.mimoDelim == 0);
     assert(s3.allowStbc1ss);
     assert(s3.primaryAnt == 1);
-    assert((s3.rates[0] & 0x3fU) == 0x08U);
+    assert((s3.rates[0] & kIwmRateMcsVhtMsk) != 0);
+    assert((s3.rates[0] & kIwmRateMcsLdpcMsk) != 0);
+    assert((s3.rates[0] & kIwmRateMcsSgiMsk) != 0);
+    assert((s3.rates[0] & 0x3fU) == 0x09U); // 1SS MCS9
     assert(rateAnt(s3.rates[0]) == 1);
     assert(rateAnt(s3.rates[1]) == 2);
+    assert(rateAnt(s3.rates[2]) == 1);
 
-    // Step 3 with stbcAllowed=false (-itlawdlnostbc) falls back to ANT_A primary without STBC.
+    // Step 3 with stbcAllowed=false (-itlawdlnostbc).
     const auto s3NoStbc = buildAwdlLqTable(true, true, 0x3, false, 3, false);
     assert(!s3NoStbc.allowStbc1ss);
     assert(s3NoStbc.primaryAnt == 1);
 
-    // Step 4: VHT80 1SS MCS8 SGI LDPC, ANT_B primary, B<->A toggle, no STBC.
+    // Step 4: VHT80 1SS MCS8 SGI LDPC + STBC (A<->B toggle).
     const auto s4 = buildAwdlLqTable(true, true, 0x3, false, 4, true);
-    assert(s4.primaryAnt == 2);
-    assert(!s4.allowStbc1ss);
+    assert(s4.mimoDelim == 0);
+    assert(s4.allowStbc1ss);
+    assert(s4.primaryAnt == 1);
     assert((s4.rates[0] & 0x3fU) == 0x08U);
-    assert(rateAnt(s4.rates[0]) == 2);
-    assert(rateAnt(s4.rates[1]) == 1);
+    assert(rateAnt(s4.rates[0]) == 1);
+    assert(rateAnt(s4.rates[1]) == 2);
 
-    // Step 5: VHT80 1SS MCS7 SGI LDPC + STBC.
+    // Step 5: VHT80 1SS MCS8 SGI LDPC, ANT_B primary, B<->A toggle, no STBC.
     const auto s5 = buildAwdlLqTable(true, true, 0x3, false, 5, true);
-    assert(s5.allowStbc1ss);
-    assert((s5.rates[0] & 0x3fU) == 0x07U);
+    assert(s5.primaryAnt == 2);
+    assert(!s5.allowStbc1ss);
+    assert((s5.rates[0] & 0x3fU) == 0x08U);
+    assert(rateAnt(s5.rates[0]) == 2);
+    assert(rateAnt(s5.rates[1]) == 1);
 
-    // Step 6: VHT80 1SS MCS7 SGI LDPC, ANT_B primary, no STBC.
+    // Step 6: VHT80 1SS MCS7 SGI LDPC + STBC.
     const auto s6 = buildAwdlLqTable(true, true, 0x3, false, 6, true);
-    assert(!s6.allowStbc1ss);
-    assert(s6.primaryAnt == 2);
+    assert(s6.allowStbc1ss);
+    assert(s6.primaryAnt == 1);
     assert((s6.rates[0] & 0x3fU) == 0x07U);
-    assert(rateAnt(s6.rates[0]) == 2);
+    assert(rateAnt(s6.rates[0]) == 1);
 
     // Step 7: VHT80 1SS MCS6 LGI LDPC fallback.
     const auto s7 = buildAwdlLqTable(true, true, 0x3, false, 7, true);
@@ -197,15 +205,15 @@ void testStepperLocksOnClean1ssStep() {
 
 void testStepperPenalizesDegraded2ssVsClean1ss() {
     using ItlAWDL::TxBaRateStepper;
-    // Degraded 2SS Step 1 (585 Mbps @ 70%) must lose to clean 1SS STBC
-    // Step 5 (325 @ 80%) and Step 3 (390 @ 80%).
-    assert(TxBaRateStepper::effectiveScore(5, 80, true) >
+    // Degraded 2SS Step 1 (650 Mbps @ 70%) must lose to clean 1SS STBC
+    // Step 6 (325 @ 80%) and Step 4 (390 @ 80%).
+    assert(TxBaRateStepper::effectiveScore(6, 80, true) >
            TxBaRateStepper::effectiveScore(1, 70, true));
-    assert(TxBaRateStepper::effectiveScore(3, 80, true) >
+    assert(TxBaRateStepper::effectiveScore(4, 80, true) >
            TxBaRateStepper::effectiveScore(0, 70, true));
     // Clean 2SS Step 0 (867 @ 78%) still dominates everything.
     assert(TxBaRateStepper::effectiveScore(0, 78, true) >
-           TxBaRateStepper::effectiveScore(2, 95, true));
+           TxBaRateStepper::effectiveScore(3, 95, true));
     // Below 65% ACK, higher ACK% strictly beats inflated nominal 2SS PHY.
     assert(TxBaRateStepper::effectiveScore(7, 53, true) >
            TxBaRateStepper::effectiveScore(1, 50, true));
@@ -261,7 +269,7 @@ void testStepperGoodputSettleAndDegrade() {
     ItlAWDL::TxBaRateStepper s;
     s.reset();
     // No step reaches >=85%, so all 8 steps are probed and highest effective goodput wins.
-    // Step 5 (325 * 81 = 26325) beats Step 1 (585 * 68 / 2 = 19890) and Step 2 (433 * 56 / 3 = 8082).
+    // Step 5 (390 @ 81%) beats Step 1 (650 @ 68%) and Step 2 (526 @ 56%).
     const uint8_t acks[8] = {2, 11, 9, 10, 10, 13, 12, 13}; // out of 16: 12,68,56,62,62,81,75,81%
     for (int step = 0; step < 8; ++step) {
         assert(s.currentStep == step);
@@ -284,6 +292,25 @@ void testStepperGoodputSettleAndDegrade() {
     for (int b = 0; b < 24; ++b)
         assert(!s.noteBa(16, 12)); // 75%
     assert(s.currentStep == 5 && s.settled && s.settledBadWindows == 0);
+
+    // If a settled 1SS step (step 5) later degrades twice below 60% with no other
+    // clean step >= 75%, re-probe wraps back to startStep (step 0) so 2SS is re-evaluated.
+    ItlAWDL::TxBaRateStepper s2;
+    s2.reset();
+    const uint8_t lowAll[8] = {8, 9, 9, 9, 9, 11, 9, 8}; // step 5 wins at 68% (<75%)
+    for (int step = 0; step < 8; ++step) {
+        bool ch = false;
+        for (int b = 0; b < 24; ++b)
+            ch = s2.noteBa(16, lowAll[step]);
+        assert(ch);
+    }
+    assert(s2.settled && s2.currentStep == 5);
+    for (int b = 0; b < 24; ++b)
+        assert(!s2.noteBa(16, 7)); // 43% (1st bad)
+    bool reprobeChanged = false;
+    for (int b = 0; b < 24; ++b)
+        reprobeChanged = s2.noteBa(16, 7); // 43% (2nd bad -> wraps to step 0)
+    assert(reprobeChanged && !s2.settled && s2.currentStep == 0 && s2.reprobes == 1);
 }
 
 void testStepperSettledRecoveryAndReprobe() {
@@ -389,11 +416,11 @@ void testStepperSmoothCurveAndRealTrace() {
         assert((s75 - 100000U) * 100U <= (s74 - 100000U) * 125U);
     }
 
-    // Real Intel 9560 trace regression: Step 1 (585 Mbps @ 72%) beats
-    // Step 7 (263 Mbps LGI @ 75%), while truly clean Step 7 @ 85% still wins.
+    // Real Intel 9560 trace regression: Step 1 (650 Mbps SGI @ 72%) beats
+    // Step 7 (263 Mbps LGI @ 75%), while truly clean Step 7 @ 88% still wins.
     assert(TxBaRateStepper::effectiveScore(1, 72, true) >
            TxBaRateStepper::effectiveScore(7, 75, true));
-    assert(TxBaRateStepper::effectiveScore(7, 85, true) >
+    assert(TxBaRateStepper::effectiveScore(7, 88, true) >
            TxBaRateStepper::effectiveScore(1, 72, true));
 
     // Full 8-step probe on real trace [63, 72, 66, 46, 54, 66, 58, 69]

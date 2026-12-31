@@ -282,9 +282,13 @@ attach(IOPCIDevice *device)
              * submission ceiling rises from ~24 MB/s to ~47 MB/s. */
             awdlTxBurst64 = awdlTxEnabled &&
                 (awdlFullPreset || PE_parse_boot_argn("-itlawdltx64", &argument, sizeof(argument)));
-            /* -itlawdlnopaus: no sync-gate pause during bulk TX. */
+            /* -itlawdlnopaus: no sync-gate pause during bulk TX.
+             * -itlawdlnohwpa: keep software away-gate without hardware
+             * IWM_STA_FLG_DISABLE_TX pause on the peer station. */
             awdlTxNoPause = awdlAwSyncEnabled &&
                 PE_parse_boot_argn("-itlawdlnopaus", &argument, sizeof(argument));
+            awdlPeerHwPauseEnabled = awdlAwSyncEnabled && !awdlTxNoPause &&
+                !PE_parse_boot_argn("-itlawdlnohwpa", &argument, sizeof(argument));
             /* Stall recovery: off by default. l3qua confirmed on the AC 9461 that it breaks
              * AirDrop and that removing it restores transfers, so it is now opt-in via
              * -itlawdliwmstallrec instead of opt-out. */
@@ -335,6 +339,9 @@ attach(IOPCIDevice *device)
             awdlAwSyncSched.reset();
             awdlAwSyncGate.resetAll();
             awdlLqBaSkippedAway = 0;
+            awdlPeerTxPaused = false;
+            awdlPeerTxHwPauses = awdlPeerTxHwResumes = awdlPeerTxHwPauseErrors = 0;
+            awdlBaPeerWindow = 0;
             awdlBaTxDelbaPending = false;
             awdlBaTxDelbaRecoveries = 0;
             memset(awdlAwSyncAddr, 0, sizeof(awdlAwSyncAddr));

@@ -20,8 +20,8 @@ namespace ItlAWDL {
 
 constexpr unsigned kIwmLqTableSize = 16;
 constexpr uint8_t kIwmLqStepCount = 8;
-constexpr uint8_t kIwmLqFirst1ssStep = 2;
-constexpr uint8_t kIwmDefaultAggFrameLimit = 32;
+constexpr uint8_t kIwmLqFirst1ssStep = 3;
+constexpr uint8_t kIwmDefaultAggFrameLimit = 63;
 constexpr uint8_t kIwmMaxAggFrameLimit = 63;
 
 // Intel ucode rate_n_flags bit definitions (verified by static_assert in
@@ -79,13 +79,13 @@ inline uint8_t sanitizeAggFrameLimit(int limit) {
 inline uint16_t awdlLqStepPhyMbps(uint8_t step, bool vht80) {
     if (vht80) {
         static constexpr uint16_t kVht80Phy[kIwmLqStepCount] = {
-            867, // step 0: VHT80 2SS MCS9 SGI
-            585, // step 1: VHT80 2SS MCS7 LGI
-            433, // step 2: VHT80 1SS MCS9 SGI + STBC
-            390, // step 3: VHT80 1SS MCS8 SGI + STBC
-            390, // step 4: VHT80 1SS MCS8 SGI (ANT_B first)
-            325, // step 5: VHT80 1SS MCS7 SGI + STBC
-            325, // step 6: VHT80 1SS MCS7 SGI (ANT_B first)
+            867, // step 0: VHT80 2SS MCS9..7 SGI (2 retries/rate)
+            650, // step 1: VHT80 2SS MCS7..5 SGI (2 retries/rate)
+            526, // step 2: VHT80 2SS MCS6..4 LGI (2 retries/rate)
+            433, // step 3: VHT80 1SS MCS9 SGI + STBC
+            390, // step 4: VHT80 1SS MCS8 SGI + STBC
+            390, // step 5: VHT80 1SS MCS8 SGI (ANT_B first)
+            325, // step 6: VHT80 1SS MCS7 SGI + STBC
             263, // step 7: VHT80 1SS MCS6 LGI
         };
         return step < kIwmLqStepCount ? kVht80Phy[step] : 263;
@@ -102,14 +102,15 @@ struct IwmLqTableResult {
 
 // Build the 16-entry Intel LQ rate table for AWDL peer STA TX aggregation.
 //
-// When `vht80` is true and `has2ss` is true:
-//   step 0: VHT80 2SS MCS9..4 SGI -> 1SS MCS7..2 SGI (A<->B) -> OFDM (A<->B)
-//   step 1: VHT80 2SS MCS7..4 LGI -> 1SS MCS7..0 LGI (A<->B) -> OFDM (A<->B)
-//   step 2: VHT80 1SS MCS9..3 SGI + STBC (A<->B) -> 1SS MCS4..0 LGI -> OFDM
-//   step 3: VHT80 1SS MCS8..2 SGI + STBC (A<->B) -> 1SS MCS4..0 LGI -> OFDM
-//   step 4: VHT80 1SS MCS8..2 SGI (ANT_B first, B<->A) -> 1SS MCS4..0 LGI -> OFDM
-//   step 5: VHT80 1SS MCS7..1 SGI + STBC (A<->B) -> 1SS MCS4..0 LGI -> OFDM
-//   step 6: VHT80 1SS MCS7..1 SGI (ANT_B first, B<->A) -> 1SS MCS4..0 LGI -> OFDM
+// When `vht80` is true and `has2ss` is true (2SS steps mirror rs.cpp with 2
+// retries per primary MCS before falling back to SISO and OFDM):
+//   step 0: VHT80 2SS MCS9,8,7 SGI (x2 each) -> 1SS MCS7..2 SGI (A<->B) -> OFDM
+//   step 1: VHT80 2SS MCS7,6,5 SGI (x2 each) -> 1SS MCS7..2 SGI (A<->B) -> OFDM
+//   step 2: VHT80 2SS MCS6,5,4 LGI (x2 each) -> 1SS MCS6..1 LGI (A<->B) -> OFDM
+//   step 3: VHT80 1SS MCS9..3 SGI + STBC (A<->B) -> 1SS MCS4..0 LGI -> OFDM
+//   step 4: VHT80 1SS MCS8..2 SGI + STBC (A<->B) -> 1SS MCS4..0 LGI -> OFDM
+//   step 5: VHT80 1SS MCS8..2 SGI (ANT_B first, B<->A) -> 1SS MCS4..0 LGI -> OFDM
+//   step 6: VHT80 1SS MCS7..1 SGI + STBC (A<->B) -> 1SS MCS4..0 LGI -> OFDM
 //   step 7: VHT80 1SS MCS6..0 LGI (A<->B) -> HT20 1SS MCS5..1 LGI -> OFDM
 //
 // When `vht80` is false and `has2ss` is true:
@@ -123,7 +124,7 @@ inline IwmLqTableResult buildAwdlLqTable(bool vht80, bool has2ss, uint8_t txAntM
     const bool haveB = (txAntMask & 2U) != 0;
     const uint8_t antA = haveA ? 1U : 2U;
     const uint8_t antB = haveB ? 2U : antA;
-    const bool preferAntB = (step == 4 || step == 6) && haveB;
+    const bool preferAntB = (step == 5) && haveB;
     const uint8_t firstAnt = preferAntB ? antB : antA;
     const uint8_t secondAnt = (firstAnt == antA) ? antB : antA;
     const uint32_t abAnt = kIwmRateMcsAntAbMsk;
@@ -149,32 +150,39 @@ inline IwmLqTableResult buildAwdlLqTable(bool vht80, bool has2ss, uint8_t txAntM
 
     if (vht80 && has2ss) {
         const uint32_t ldpcPrimary = preferBcc ? 0U : kIwmRateMcsLdpcMsk;
-        if (step == 0) {
+        if (step == 0 || step == 1) {
             const uint32_t base2ss = (1U << kIwmRateVhtNssPos) | kIwmRateMcsVhtMsk |
                 kIwmRateMcsChanWidth80 | kIwmRateMcsSgiMsk | ldpcPrimary | abAnt;
-            for (uint32_t mcs = 9; mcs >= 4; --mcs)
+            const uint32_t topMcs = (step == 0) ? 9U : 7U;
+            for (uint32_t mcs = topMcs; mcs + 2U >= topMcs; --mcs) {
                 push(mcs | base2ss);
+                push(mcs | base2ss);
+                if (mcs == topMcs - 2U)
+                    break;
+            }
             out.mimoDelim = static_cast<uint8_t>(idx);
             const uint32_t base1ss = kIwmRateMcsVhtMsk |
                 kIwmRateMcsChanWidth80 | kIwmRateMcsSgiMsk | ldpcPrimary;
             for (uint32_t mcs = 7; mcs >= 2; --mcs)
                 push(mcs | base1ss | nextSisoAnt());
             pushOfdm();
-        } else if (step == 1) {
+        } else if (step == 2) {
             const uint32_t base2ss = (1U << kIwmRateVhtNssPos) | kIwmRateMcsVhtMsk |
                 kIwmRateMcsChanWidth80 | ldpcPrimary | abAnt;
-            for (uint32_t mcs = 7; mcs >= 4; --mcs)
+            for (uint32_t mcs = 6; mcs >= 4; --mcs) {
                 push(mcs | base2ss);
+                push(mcs | base2ss);
+            }
             out.mimoDelim = static_cast<uint8_t>(idx);
             const uint32_t base1ss = kIwmRateMcsVhtMsk |
                 kIwmRateMcsChanWidth80 | ldpcPrimary;
-            for (int mcs = 7; mcs >= 0; --mcs)
+            for (int mcs = 6; mcs >= 1; --mcs)
                 push(static_cast<uint32_t>(mcs) | base1ss | nextSisoAnt());
             pushOfdm();
-        } else if (step == 2 || step == 3 || step == 4 || step == 5 || step == 6) {
+        } else if (step == 3 || step == 4 || step == 5 || step == 6) {
             out.mimoDelim = 0;
-            out.allowStbc1ss = stbcAllowed && (step == 2 || step == 3 || step == 5);
-            const int topMcs = (step == 2) ? 9 : (step == 3 || step == 4) ? 8 : 7;
+            out.allowStbc1ss = stbcAllowed && (step == 3 || step == 4 || step == 6);
+            const int topMcs = (step == 3) ? 9 : (step == 4 || step == 5) ? 8 : 7;
             const int lowMcs = topMcs - 6;
             const uint32_t base1ssSgi = kIwmRateMcsVhtMsk |
                 kIwmRateMcsChanWidth80 | kIwmRateMcsSgiMsk | ldpcPrimary;
@@ -414,8 +422,15 @@ struct TxBaRateStepper {
                 if (failedStep < kIwmLqStepCount)
                     stepAckPct[failedStep] = pct;
                 recomputeBest();
-                const uint8_t nextStep = failedStep < maxStep
-                    ? static_cast<uint8_t>(failedStep + 1) : startStep;
+                // If a 2SS step degraded, continue stepping down into lower 2SS/1SS
+                // profiles; if a 1SS step degraded, re-probe from startStep so a
+                // transient Away dip cannot trap TX in slow 1SS for the whole session.
+                const uint8_t nextStep =
+                    (vht80Mode && failedStep >= kIwmLqFirst1ssStep && startStep < failedStep)
+                        ? startStep
+                        : (failedStep < maxStep
+                               ? static_cast<uint8_t>(failedStep + 1)
+                               : startStep);
                 if (nextStep != currentStep) {
                     currentStep = nextStep;
                     ++stepChanges;

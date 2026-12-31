@@ -175,6 +175,7 @@ static_assert(ItlAWDL::kIwmLqSsParamsValid == LQ_SS_PARAMS_VALID, "LQ SS params 
 // for one aggregate. 192 keeps a real backlog in the ring (ring is 256) so the
 // firmware can pack 8-16 MPDUs per A-MPDU instead of per-frame SIFS+ACK overhead.
 constexpr int kIwmAwdlTxWindow = 192;
+constexpr int kIwmAwdlAggTxWindow = 128;
 constexpr uint64_t kIwmAwdlTxTimeoutUS = 2000000;
 
 uint64_t iwmAwdlTxUptimeUS()
@@ -2458,7 +2459,11 @@ iwm_awdl_tx_teardown(struct iwm_softc *sc)
             peerStop.tid_disable_tx = htole16(0xffff);
             peerStop.station_flags_msk = htole32(IWM_STA_FLG_DISABLE_TX);
             peerStop.station_flags = 0;
-            iwm_send_cmd_pdu(sc, IWM_ADD_STA, 0, sizeof(peerStop), &peerStop);
+            if (haveStaType)
+                peerStop.station_type = IWM_STA_LINK;
+            iwm_send_cmd_pdu(sc, IWM_ADD_STA, 0,
+                haveStaType ? sizeof(peerStop) : sizeof(struct iwm_add_sta_cmd_v7), &peerStop);
+            awdlPeerTxPaused = false;
             if (!live())
                 return ECANCELED;
 
@@ -2482,6 +2487,8 @@ iwm_awdl_tx_teardown(struct iwm_softc *sc)
         if (err)
             return err;
         awdlPeerStaCreated = false;
+        awdlPeerTxPaused = false;
+        awdlBaPeerWindow = 0;
         memset(awdlPeerStaAddr, 0, sizeof(awdlPeerStaAddr));
         iwm_reset_tx_ring(sc, &sc->txq[awdlAggQueue]);
     }
@@ -2681,6 +2688,8 @@ iwm_awdl_tx_reset()
     awdlBaStaApplied = false;
     awdlBaTxDelbaPending = false;
     awdlPeerStaCreated = false;
+    awdlPeerTxPaused = false;
+    awdlBaPeerWindow = 0;
     memset(awdlPeerStaAddr, 0, sizeof(awdlPeerStaAddr));
     awdlPeerStaLastDataUS = 0;
     awdlPeerStaLastBigUS = 0;
@@ -2907,6 +2916,7 @@ iwm_awdl_ba_tx_delba_recover(struct iwm_softc *sc)
             return err;
 
         awdlAggQueueEnabled = false;
+        awdlPeerTxPaused = false;
         iwm_reset_tx_ring(sc, &sc->txq[awdlAggQueue]);
     }
 
@@ -2915,6 +2925,8 @@ iwm_awdl_ba_tx_delba_recover(struct iwm_softc *sc)
     awdlBaNextTryUS = 0;
     awdlBaBlock = 0;
     awdlBaStatus = 0xffff;
+    awdlBaPeerWindow = 0;
+    awdlPeerTxPaused = false;
     awdlBaSeq = 0;
     awdlBaStartSeq = 0;
     awdlBaTxDelbaPending = false;
@@ -3059,6 +3071,8 @@ iwm_awdl_peer_sta_switch(struct iwm_softc *sc)
     }
 
     awdlPeerStaCreated = false;
+    awdlPeerTxPaused = false;
+    awdlBaPeerWindow = 0;
     memset(awdlPeerStaAddr, 0, sizeof(awdlPeerStaAddr));
     awdlPeerStaLastDataUS = 0;
     awdlPeerStaLastBigUS = 0;
@@ -3134,7 +3148,12 @@ iwm_awdl_lq_apply(struct iwm_softc *sc, bool forceUpdate)
     lq.dual_stream_ant_msk = has_2ss ? (tx_ant & 0x3U) : ss_ant_bits;
     lq.agg_time_limit = htole16(4000);
     lq.agg_disable_start_th = 3;
-    lq.agg_frame_cnt_limit = awdlAggFrameLimit;
+    uint8_t aggLimit = awdlAggFrameLimit;
+    if (awdlBaPeerWindow && awdlBaPeerWindow < aggLimit)
+        aggLimit = uint8_t(awdlBaPeerWindow);
+    if (aggLimit < 2)
+        aggLimit = 2;
+    lq.agg_frame_cnt_limit = aggLimit;
     lq.mimo_delim = tbl.mimoDelim;
     for (unsigned i = 0; i < IWM_LQ_MAX_RETRY_NUM && i < ItlAWDL::kIwmLqTableSize; ++i)
         lq.rs_table[i] = htole32(tbl.rates[i]);
@@ -3308,7 +3327,10 @@ iwm_awdl_tx_submit(struct iwm_softc *sc, mbuf_t packet, const uint8_t *address)
         kind == ItlAWDL::IwmTxFrame::UnicastData &&
         !mbuf_next(packet) && mbuf_len(packet) + 2 <= MCLBYTES;
     auto &ring = sc->txq[useAggQueue ? awdlAggQueue : kIwmAwdlTxQueue];
-    if (ring.queued >= kIwmAwdlTxWindow) {
+    const int ringCap = useAggQueue
+        ? ((awdlBaPeerWindow && awdlBaPeerWindow < 64) ? int(awdlBaPeerWindow) : kIwmAwdlAggTxWindow)
+        : kIwmAwdlTxWindow;
+    if (ring.queued >= ringCap) {
         mbuf_freem(packet);
         return ENOBUFS;
     }
@@ -3835,6 +3857,62 @@ iwm_awdl_rxba_tick(struct iwm_softc *sc)
     return err;
 }
 
+// Hardware-level Away TX pause on the AWDL peer station (aligned with hal_iwx
+// awdlCoexPeerPauseStep): assert IWM_STA_FLG_DISABLE_TX while the peer is away
+// on an explicit foreign channel (e.g. ch 6) so frames already queued on
+// awdlAggQueue wait in firmware instead of burning retries and triggering TX
+// DELBA, then synchronously confirm resume when the peer returns.
+void ItlIwm::
+iwm_awdl_peer_tx_pause_step(struct iwm_softc *sc, bool wantPause)
+{
+    if (!awdlTx.ready || awdlTx.halted || awdlTx.generation != sc->sc_generation || dmaDetaching)
+        return;
+    if (!awdlPeerStaCreated) {
+        awdlPeerTxPaused = false;
+        return;
+    }
+    const bool shouldPause = awdlPeerHwPauseEnabled && wantPause &&
+        awdlBaAccepted && awdlBaStaApplied && awdlAggQueueEnabled &&
+        !awdlPeerStaSwitching && !awdlPeerStaSwitchPending && !awdlBaTxDelbaPending;
+    if (shouldPause == awdlPeerTxPaused)
+        return;
+    const bool haveStaType = isset(sc->sc_ucode_api, IWM_UCODE_TLV_API_STA_TYPE);
+    struct iwm_add_sta_cmd cmd{};
+    cmd.sta_id = kIwmAwdlPeerStaId;
+    cmd.mac_id_n_color = htole32(awdlMacIdColor);
+    cmd.add_modify = IWM_STA_MODE_MODIFY;
+    cmd.station_flags = htole32(shouldPause ? IWM_STA_FLG_DISABLE_TX : 0);
+    cmd.station_flags_msk = htole32(IWM_STA_FLG_DISABLE_TX);
+    if (haveStaType)
+        cmd.station_type = IWM_STA_LINK;
+    const uint16_t cmdLen = haveStaType ? sizeof(cmd) : sizeof(struct iwm_add_sta_cmd_v7);
+    if (shouldPause) {
+        if (iwm_send_cmd_pdu(sc, IWM_ADD_STA, IWM_CMD_ASYNC, cmdLen, &cmd) == 0) {
+            awdlPeerTxPaused = true;
+            ++awdlPeerTxHwPauses;
+        } else {
+            ++awdlPeerTxHwPauseErrors;
+        }
+        return;
+    }
+    const int generation = sc->sc_generation;
+    const unsigned epoch = awdlEpoch;
+    uint32_t status = IWM_ADD_STA_SUCCESS;
+    const int err = iwm_send_cmd_pdu_status(sc, IWM_ADD_STA, cmdLen, &cmd, &status);
+    if (epoch != awdlEpoch || generation != sc->sc_generation || dmaDetaching || !awdlPeerStaCreated) {
+        awdlPeerTxPaused = false;
+        return;
+    }
+    if (err == 0 && (status & IWM_ADD_STA_STATUS_MASK) == IWM_ADD_STA_SUCCESS) {
+        awdlPeerTxPaused = false;
+        ++awdlPeerTxHwResumes;
+        if (sc->txq[awdlAggQueue].queued > 0)
+            awdlTx.lastProgress = iwmAwdlTxUptimeUS();
+    } else {
+        ++awdlPeerTxHwPauseErrors;
+    }
+}
+
 int ItlIwm::
 iwm_awdl_tx_tick(struct iwm_softc *sc, uint8_t channel, const uint8_t *address)
 {
@@ -3936,7 +4014,9 @@ iwm_awdl_tx_tick(struct iwm_softc *sc, uint8_t channel, const uint8_t *address)
         now - awdlBigRxUS < 500000ULL;
     const bool allowAwayPause = !awdlTxNoPause && (bulkTx || recentBigRx);
     uint64_t holdUS = 0;
-    if (iwm_aw_sync_wait(now, &holdUS, !dataActive, allowAwayPause))
+    const bool held = iwm_aw_sync_wait(now, &holdUS, !dataActive, allowAwayPause);
+    iwm_awdl_peer_tx_pause_step(sc, held && awdlAwSyncGate.awayActive);
+    if (held || awdlPeerTxPaused)
         return 0;
 
     // D8: push up to 32 frames per 2 ms tick so the firmware always has a batch
@@ -3944,7 +4024,13 @@ iwm_awdl_tx_tick(struct iwm_softc *sc, uint8_t channel, const uint8_t *address)
     // -itlawdltx64: 64 frames per 2 ms tick lifts the submission ceiling from
     // ~24 MB/s to ~47 MB/s while keeping the 2 ms feedback cadence.
     const unsigned txBudget = awdlTxBurst64 ? 64 : 32;
-    for (unsigned sent = 0; sent < txBudget && queuedTotal() < kIwmAwdlTxWindow; ++sent) {
+    const int aggCap = (awdlBaPeerWindow && awdlBaPeerWindow < 64)
+        ? int(awdlBaPeerWindow) : kIwmAwdlAggTxWindow;
+    const bool aggReady = awdlBaEnabled && awdlBaAccepted && awdlBaStaApplied &&
+        awdlPeerStaCreated && !awdlBaTxDelbaPending &&
+        !awdlPeerStaSwitchPending && !awdlPeerStaSwitching;
+    for (unsigned sent = 0; sent < txBudget && queuedTotal() < kIwmAwdlTxWindow &&
+         (!aggReady || aggRing.queued < aggCap); ++sent) {
         mbuf_t packet = nullptr;
         const auto built = itlAWDLBuildTransmit(getController(), &packet);
         if (built != kIOReturnSuccess || !packet) {
@@ -4086,6 +4172,12 @@ iwm_awdl_tx_publish()
     root->setProperty("ITLAWDLIwmBaStaResult", awdlBaStaResult, 32);
     root->setProperty("ITLAWDLIwmPeerStaCreated", awdlPeerStaCreated);
     root->setProperty("ITLAWDLIwmPeerStaSwitches", awdlPeerStaSwitches, 32);
+    root->setProperty("ITLAWDLIwmPeerHwPauseEnabled", awdlPeerHwPauseEnabled);
+    root->setProperty("ITLAWDLIwmPeerTxPaused", awdlPeerTxPaused);
+    root->setProperty("ITLAWDLIwmPeerTxHwPauses", awdlPeerTxHwPauses, 32);
+    root->setProperty("ITLAWDLIwmPeerTxHwResumes", awdlPeerTxHwResumes, 32);
+    root->setProperty("ITLAWDLIwmPeerTxHwPauseErrors", awdlPeerTxHwPauseErrors, 32);
+    root->setProperty("ITLAWDLIwmBaPeerWindow", uint32_t(awdlBaPeerWindow), 32);
     if (awdlPeerStaCreated) {
         char peerStaStr[20] = {};
         snprintf(peerStaStr, sizeof(peerStaStr), "%02x:%02x:%02x:%02x:%02x:%02x",

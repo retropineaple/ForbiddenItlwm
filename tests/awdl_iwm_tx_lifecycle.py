@@ -43,6 +43,7 @@ enum { IWM_TX_RING_COUNT = 256, IWM_FIRST_AGG_TX_QUEUE = 10, kAwdlBaTid = 7,
        IWM_ADD_STA_STATUS_MASK = 0xf, IWM_ADD_STA_BAID_VALID_MASK = 0x80,
        IWM_ADD_STA_BAID_MASK = 0x70, IWM_ADD_STA_BAID_SHIFT = 4,
        IWM_STA_FLG_DISABLE_TX = 16, IWM_STA_LINK = 0, IWM_UCODE_TLV_API_STA_TYPE = 1,
+       IWM_CMD_ASYNC = 1,
        IWM_TX_STATUS_SUCCESS = 1, IWM_TX_STATUS_DIRECT_DONE = 2,
        IWM_TX_STATUS_MSK = 0xff, Flush = 1, Reset = 3,
        ETHER_ADDR_LEN = 6, MBUF_DONTWAIT = 1, MBUF_WAITOK = 0 };
@@ -197,6 +198,12 @@ public:
     uint8_t awdlPinCandAddr[6] = {};
     uint32_t awdlPinCandCount = 0;
     uint32_t awdlPeerStaSwitches = 0;
+    bool awdlPeerHwPauseEnabled = true;
+    bool awdlPeerTxPaused = false;
+    uint32_t awdlPeerTxHwPauses = 0, awdlPeerTxHwResumes = 0, awdlPeerTxHwPauseErrors = 0;
+    uint16_t awdlBaPeerWindow = 0;
+    std::vector<uint32_t> pauseFlagsHistory;
+    uint32_t statusCmdOverride = IWM_ADD_STA_SUCCESS;
     uint8_t awdlAwSyncAddr[6] = {};
     unsigned baSubmits = 0;
     unsigned pinPeerCalls = 0;
@@ -252,6 +259,7 @@ public:
     int iwm_awdl_ba_tx_delba_recover(iwm_softc *);
     int iwm_awdl_peer_sta_switch(iwm_softc *);
     int iwm_awdl_ba_request(iwm_softc *);
+    void iwm_awdl_peer_tx_pause_step(iwm_softc *, bool wantPause);
     int iwm_awdl_rxba_tick(iwm_softc *);
     void iwm_awdl_tx_reset();
     int iwm_awdl_ensure_peer_sta(iwm_softc *, const uint8_t *peer) {
@@ -315,6 +323,8 @@ public:
             auto *sta = static_cast<iwm_add_sta_cmd *>(data);
             if (sta->modify_mask == IWM_STA_MODIFY_REMOVE_BA_TID)
                 removedBaTids.push_back(sta->remove_immediate_ba_tid);
+            if (sta->modify_mask == 0 && sta->station_flags_msk == IWM_STA_FLG_DISABLE_TX)
+                pauseFlagsHistory.push_back(sta->station_flags);
         } else {
             auto *sta = static_cast<iwm_rm_sta_cmd *>(data);
             assert(kind == IWM_REMOVE_STA && length == sizeof(*sta) &&
@@ -332,7 +342,9 @@ public:
             addedBaTids.push_back(sta->add_immediate_ba_tid);
             *status = IWM_ADD_STA_SUCCESS | IWM_ADD_STA_BAID_VALID_MASK | uint32_t((nextBaid++ & 7U) << IWM_ADD_STA_BAID_SHIFT);
         } else {
-            *status = IWM_ADD_STA_SUCCESS;
+            if (sta->modify_mask == 0 && sta->station_flags_msk == IWM_STA_FLG_DISABLE_TX)
+                pauseFlagsHistory.push_back(sta->station_flags);
+            *status = statusCmdOverride;
         }
         return command(sc, kind);
     }
@@ -357,6 +369,7 @@ program += "\nint ItlIwm::iwm_awdl_tx_teardown(iwm_softc *sc)\n" + body("iwm_awd
 program += "\nint ItlIwm::iwm_awdl_ba_tx_delba_recover(iwm_softc *sc)\n" + body("iwm_awdl_ba_tx_delba_recover")
 program += "\nint ItlIwm::iwm_awdl_peer_sta_switch(iwm_softc *sc)\n" + body("iwm_awdl_peer_sta_switch")
 program += "\nint ItlIwm::iwm_awdl_ba_request(iwm_softc *sc)\n" + body("iwm_awdl_ba_request")
+program += "\nvoid ItlIwm::iwm_awdl_peer_tx_pause_step(iwm_softc *sc, bool wantPause)\n" + body("iwm_awdl_peer_tx_pause_step")
 program += "\nint ItlIwm::iwm_awdl_rxba_tick(iwm_softc *sc)\n" + body("iwm_awdl_rxba_tick")
 program += "\nvoid ItlIwm::iwm_awdl_tx_reset()\n" + body("iwm_awdl_tx_reset")
 program += ("\nvoid ItlIwm::iwm_awdl_tx_complete(iwm_softc *sc, iwm_tx_resp *response, uint8_t index,\n"
@@ -701,6 +714,50 @@ int main() {
         assert(!driver.awdlUmiInFlight && driver.umiDoneCalls == 1 && driver.umiDoneFailed == 1);
         assert(driver.awdlSyncSched.resets == 1 && driver.electionResets == 1);
     }
+    {
+        // Hardware peer TX pause/resume via IWM_STA_FLG_DISABLE_TX:
+        // async pause, idempotent repeat, failed sync resume retries cleanly,
+        // successful resume refreshes awdlTx.lastProgress, and DELBA clears pause/window.
+        ItlIwm driver;
+        iwm_softc sc;
+        driver.awdlPeerStaCreated = true;
+        driver.awdlBaAccepted = true;
+        driver.awdlBaStaApplied = true;
+        driver.awdlAggQueueEnabled = true;
+        driver.awdlBaPeerWindow = 64;
+        sc.txq[kIwmAwdlAggQueue].queued = 12;
+        driver.awdlTx.lastProgress = 100;
+        g_fakeNowUS = 5000000ULL;
+
+        driver.iwm_awdl_peer_tx_pause_step(&sc, true);
+        assert(driver.awdlPeerTxPaused && driver.awdlPeerTxHwPauses == 1 && driver.awdlPeerTxHwResumes == 0);
+        assert((driver.pauseFlagsHistory == std::vector<uint32_t>{IWM_STA_FLG_DISABLE_TX}));
+
+        // Idempotent while already paused: no extra ADD_STA command.
+        driver.iwm_awdl_peer_tx_pause_step(&sc, true);
+        assert(driver.pauseFlagsHistory.size() == 1);
+
+        // Firmware rejects resume status -> stay paused and count error.
+        driver.statusCmdOverride = 0;
+        driver.iwm_awdl_peer_tx_pause_step(&sc, false);
+        assert(driver.awdlPeerTxPaused && driver.awdlPeerTxHwPauseErrors == 1 && driver.awdlPeerTxHwResumes == 0);
+
+        // Next tick resume succeeds -> clears paused and refreshes lastProgress.
+        driver.statusCmdOverride = IWM_ADD_STA_SUCCESS;
+        g_fakeNowUS = 5065000ULL;
+        driver.iwm_awdl_peer_tx_pause_step(&sc, false);
+        assert(!driver.awdlPeerTxPaused && driver.awdlPeerTxHwResumes == 1);
+        assert(driver.awdlTx.lastProgress == 5065000ULL);
+        assert((driver.pauseFlagsHistory == std::vector<uint32_t>{IWM_STA_FLG_DISABLE_TX, 0, 0}));
+
+        // TX DELBA recovery while paused clears awdlPeerTxPaused and awdlBaPeerWindow.
+        driver.awdlBaEnabled = true;
+        driver.iwm_awdl_peer_tx_pause_step(&sc, true);
+        assert(driver.awdlPeerTxPaused);
+        driver.awdlBaTxDelbaPending = true;
+        assert(driver.iwm_awdl_ba_tx_delba_recover(&sc) == 0);
+        assert(!driver.awdlPeerTxPaused && driver.awdlBaPeerWindow == 0 && driver.awdlBaTxDelbaRecoveries == 1);
+    }
     puts("iwm AWDL TX queue teardown, generation changes, and ring reclamation: passed (mocked firmware)");
 }
 '''
@@ -721,7 +778,8 @@ enum {
     IWM_FIRST_AGG_TX_QUEUE = 10,
     kIwmAwdlTxQueue = 16,
     kIwmAwdlAggQueue = 17,
-    kIwmAwdlTxWindow = 64,
+    kIwmAwdlTxWindow = 192,
+    kIwmAwdlAggTxWindow = 128,
     IEEE80211_CHAN_MAX = 200,
     IEEE80211_SEQ_SEQ_SHIFT = 4,
     IWM_ANT_A = 1,
@@ -778,6 +836,7 @@ public:
     bool awdlStandaloneBound = true;
     bool awdlResyncOnSwitch = true;
     bool awdlBaEnabled = true, awdlBaAccepted = false, awdlBaStaApplied = false;
+    uint16_t awdlBaPeerWindow = 0;
     bool awdlBaTxDelbaPending = false;
     bool awdlPeerStaCreated = false, awdlPeerStaSwitchPending = false, awdlPeerStaSwitching = false;
     uint8_t awdlPeerStaAddr[6] = {};
@@ -932,6 +991,21 @@ int main() {
         fake_mbuf noLq = makeUnicastData(neighbor, self, 116);
         assert(drv.iwm_awdl_tx_submit(&drv.com, &noLq, self) == 0);
         assert(drv.lastHt && !drv.lastAmpdu && drv.lastAntenna == IWM_ANT_AB);
+
+        // Peer ADDBA window < 64 caps awdlAggQueue backlog at awdlBaPeerWindow;
+        // 64-frame peer window allows up to kIwmAwdlAggTxWindow (128).
+        drv.awdlLqEnabled = true;
+        drv.awdlBaPeerWindow = 32;
+        drv.com.txq[drv.awdlAggQueue].queued = 32;
+        fake_mbuf capHit = makeUnicastData(iphone, self, 1200);
+        assert(drv.iwm_awdl_tx_submit(&drv.com, &capHit, self) == ENOBUFS && capHit.freed);
+        drv.awdlBaPeerWindow = 64;
+        drv.com.txq[drv.awdlAggQueue].queued = 127;
+        fake_mbuf capOk = makeUnicastData(iphone, self, 1200);
+        assert(drv.iwm_awdl_tx_submit(&drv.com, &capOk, self) == 0);
+        drv.com.txq[drv.awdlAggQueue].queued = 128;
+        fake_mbuf capMax = makeUnicastData(iphone, self, 1200);
+        assert(drv.iwm_awdl_tx_submit(&drv.com, &capMax, self) == ENOBUFS && capMax.freed);
     }
     {
         // 2) iwm_aw_sync_pin_peer stickiness and safe sta_id=3 migration trigger.

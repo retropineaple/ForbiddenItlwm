@@ -293,6 +293,7 @@ iwm_awdl_receive(struct iwm_softc *sc, mbuf_t m, unsigned channel, int32_t rssi,
             awdlBaStatus = baAnswer.status;
             awdlBaToken = baAnswer.token;
             awdlBaAccepted = baAnswer.status == 0 && baAnswer.immediate;
+            awdlBaPeerWindow = awdlBaAccepted ? baAnswer.window : 0;
         }
         // -itlawdlrxba: the peer's ADDBA request (it wants to aggregate what
         // it sends to us). Pin the active peer when -itlawdlresync is enabled,

@@ -351,6 +351,7 @@ public:
     int    iwm_awdl_tx_teardown(struct iwm_softc *);
     void   iwm_awdl_tx_reset();
     int    iwm_awdl_tx_tick(struct iwm_softc *, uint8_t channel, const uint8_t *address);
+    void   iwm_awdl_peer_tx_pause_step(struct iwm_softc *, bool wantPause);
     int    iwm_awdl_rxba_tick(struct iwm_softc *sc);
     void   iwm_awdl_tx_publish();
     void   iwm_awdl_tx_complete(struct iwm_softc *, struct iwm_tx_resp *, uint8_t index, int qid, uint8_t staId);
@@ -702,6 +703,10 @@ private:
     uint8_t awdlPinCandAddr[6] = {};
     uint32_t awdlPinCandCount = 0;
     uint32_t awdlPeerStaSwitches = 0;
+    bool awdlPeerHwPauseEnabled = false;
+    bool awdlPeerTxPaused = false;
+    uint32_t awdlPeerTxHwPauses = 0, awdlPeerTxHwResumes = 0, awdlPeerTxHwPauseErrors = 0;
+    uint16_t awdlBaPeerWindow = 0;
     bool awdlBaTidChosen = false;
     uint8_t awdlBaTidActive = 7;
     int awdlAggQueue = IWM_FIRST_AGG_TX_QUEUE + 7;
