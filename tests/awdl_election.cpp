@@ -473,5 +473,160 @@ int main() {
     printf("Apple election rules (root metric across trees, RLFC/HC in a tree, self root, all refusals): passed\n");
     printf("election RSSI rule (skip below the minimum, smoothing, unknown RSSI eligible): passed\n");
     printf("macOS's election (ELECTION_PARAMS/ADVERTISERS parsing, follow parent or root, own, stale, unknown, loop): passed\n");
+
+    // High-density table (40 peers): the 1st peer (macOS's choice.parent) stays in the table.
+    {
+        Election hd{};
+        PeerSyncInfo gs{};
+        gs.awCounter = 8000;
+        gs.downCounterTU = 20;
+        gs.awPeriodTU = 16;
+        gs.awExtTU = 16;
+        gs.awCommonTU = 16;
+        gs.presenceMode = 4;
+        uint8_t first[6] = {0x02, 0, 0, 0, 0x70, 0};
+        ElectionView fv = view(first, first, 100, 0, 520, 520);
+        hd.note(first, &fv, &gs, t0, -50, true, 0x3e);
+        for (unsigned i = 1; i < 40; ++i) {
+            uint8_t a[6] = {0x02, 0, 0, 0, 0x70, uint8_t(i)};
+            ElectionView v = view(a, a, 100 + i, 0, 500, 500);
+            hd.note(a, &v, &gs, t0 + i * 1000, -55, true, 0x3e);
+        }
+        assert(hd.count(t0 + 40000) == 40);
+        MacOSElectionChoice hc{};
+        hc.valid = true;
+        hc.atUS = t0 + 40000;
+        hc.hopCount = 1;
+        hc.rootMetric = 520;
+        hc.selfMetric = 510;
+        memcpy(hc.root, first, 6);
+        hc.haveParent = true;
+        hc.parentAtUS = hc.atUS - 1000;
+        memcpy(hc.parent, first, 6);
+        bool ok = false;
+        ElectionResult hr = hd.runMacOS(self, hc, hc.atUS + 1000, &ok, 42);
+        assert(ok && hr.following && !memcmp(hr.sync, first, 6) && !memcmp(hr.master, first, 6) && hr.clockValid);
+    }
+
+    // Full 48-slot eviction priority: a stale slot is evicted before any newer active slot.
+    {
+        Election ev{};
+        uint8_t staleAddr[6] = {0x02, 0, 0, 0, 0x80, 0xff};
+        ElectionView sv = view(staleAddr, staleAddr, 10, 0, 10, 10);
+        const uint64_t now = t0 + kElectionPeerStaleUS + 500000;
+        ev.note(staleAddr, &sv, nullptr, t0);
+        for (unsigned i = 0; i < kElectionPeers - 1; ++i) {
+            uint8_t a[6] = {0x02, 0, 0, 0, 0x81, uint8_t(i)};
+            ElectionView v = view(a, a, 10, 0, 10, 10);
+            ev.note(a, &v, nullptr, now - 100000 + i * 1000);
+        }
+        uint8_t newcomer[6] = {0x02, 0, 0, 0, 0x82, 0x01};
+        ElectionView nv = view(newcomer, newcomer, 10, 0, 10, 10);
+        ev.note(newcomer, &nv, nullptr, now);
+        assert(ev.count(now) == kElectionPeers);
+        bool staleFound = false, newcomerFound = false;
+        for (const auto &p : ev.peers) {
+            if (!p.used) continue;
+            if (!memcmp(p.addr, staleAddr, 6)) staleFound = true;
+            if (!memcmp(p.addr, newcomer, 6)) newcomerFound = true;
+        }
+        assert(!staleFound && newcomerFound);
+    }
+
+    // runPinnedPeer(): follow a valid fresh peer's sync tree, refuse all invalid/stale/loop/badAw cases.
+    {
+        PeerSyncInfo gs{};
+        gs.awCounter = 12000;
+        gs.downCounterTU = 32;
+        gs.awPeriodTU = 16;
+        gs.awExtTU = 16;
+        gs.awCommonTU = 16;
+        gs.presenceMode = 4;
+
+        const uint8_t root[6] = {0x02, 0, 0, 0, 0x99, 0x99};
+        Election pp{};
+        ElectionView okv = view(root, root, 777, 1, 550, 500);
+        pp.note(phone, &okv, &gs, t0);
+        bool ok = false;
+        ElectionResult pr = pp.runPinnedPeer(self, phone, 515, 96, t0 + 1000, &ok);
+        assert(ok && pr.following && pr.clockValid && pr.peer >= 0);
+        assert(!memcmp(pr.master, root, 6) && !memcmp(pr.sync, phone, 6));
+        assert(pr.masterMetric == 550 && pr.masterCounter == 777 && pr.height == 2);
+        assert(pr.clock.anchorEaw == 3000 && pr.clock.anchorEndUS == t0 + 32 * 1024);
+
+        // Not in table
+        pr = pp.runPinnedPeer(self, pad, 515, 96, t0 + 1000, &ok);
+        assert(!ok && !pr.following && !pr.clockValid && pr.peer == -1);
+
+        // Self, zero, multicast
+        const uint8_t zero[6] = {};
+        const uint8_t mcast[6] = {0x01, 0, 0, 0, 0, 1};
+        assert(!pp.runPinnedPeer(self, self, 515, 96, t0 + 1000, &ok).following && !ok);
+        assert(!pp.runPinnedPeer(self, zero, 515, 96, t0 + 1000, &ok).following && !ok);
+        assert(!pp.runPinnedPeer(self, mcast, 515, 96, t0 + 1000, &ok).following && !ok);
+
+        // Stale peer
+        pr = pp.runPinnedPeer(self, phone, 515, 96, t0 + kElectionPeerStaleUS, &ok);
+        assert(!ok && !pr.following && !pr.clockValid);
+
+        // No sync TLV
+        {
+            Election p2{};
+            p2.note(phone, &okv, nullptr, t0);
+            pr = p2.runPinnedPeer(self, phone, 515, 96, t0 + 1000, &ok);
+            assert(!ok && !pr.following && !pr.clockValid);
+        }
+
+        // Stale sync TLV
+        pr = pp.runPinnedPeer(self, phone, 515, 96, t0 + kElectionClockStaleUS, &ok);
+        assert(!ok && !pr.following && !pr.clockValid);
+
+        // Loop: view.sync == self or view.master == self
+        {
+            Election p2{};
+            ElectionView l1 = view(root, self, 777, 1, 550, 500);
+            p2.note(phone, &l1, &gs, t0);
+            pr = p2.runPinnedPeer(self, phone, 515, 96, t0 + 1000, &ok);
+            assert(!ok && !pr.following);
+            ElectionView l2 = view(self, root, 777, 1, 550, 500);
+            p2.note(phone, &l2, &gs, t0);
+            pr = p2.runPinnedPeer(self, phone, 515, 96, t0 + 1000, &ok);
+            assert(!ok && !pr.following);
+        }
+
+        // Prohibited root
+        {
+            Election p2{};
+            ElectionView pv2 = view(kElectionProhibitedRoot, phone, 777, 1, 550, 500);
+            p2.note(phone, &pv2, &gs, t0);
+            pr = p2.runPinnedPeer(self, phone, 515, 96, t0 + 1000, &ok);
+            assert(!ok && !pr.following);
+        }
+
+        // masterCounter == 0
+        {
+            Election p2{};
+            ElectionView zv = view(root, root, 0, 1, 550, 500);
+            p2.note(phone, &zv, &gs, t0);
+            pr = p2.runPinnedPeer(self, phone, 515, 96, t0 + 1000, &ok);
+            assert(!ok && !pr.following);
+        }
+
+        // badAw (awExtTU != 16, presenceMode outside 1..4)
+        {
+            Election p2{};
+            PeerSyncInfo badAw = gs;
+            badAw.awExtTU = 32;
+            p2.note(phone, &okv, &badAw, t0);
+            pr = p2.runPinnedPeer(self, phone, 515, 96, t0 + 1000, &ok);
+            assert(!ok && !pr.following);
+            badAw = gs;
+            badAw.presenceMode = 5;
+            p2.note(phone, &okv, &badAw, t0);
+            pr = p2.runPinnedPeer(self, phone, 515, 96, t0 + 1000, &ok);
+            assert(!ok && !pr.following);
+        }
+    }
+    printf("high-density table, stale-first eviction, runPinnedPeer: passed\n");
     return 0;
 }

@@ -28,7 +28,7 @@
 
 namespace ItlAWDL {
 
-constexpr unsigned kElectionPeers = 8;
+constexpr unsigned kElectionPeers = 48;
 constexpr uint64_t kElectionPeerStaleUS = 3000000;   // a peer not heard for 3 s is dropped
 constexpr uint64_t kElectionClockStaleUS = 2000000;  // the master's clock needs a sync TLV this recent
 constexpr uint32_t kElectionMaxHeight = 10;          // OWL's limit on the sync tree's depth
@@ -256,9 +256,14 @@ struct Election {
             if (!peers[i].used && slot < 0) slot = int(i);
         }
         if (slot < 0 || (peers[slot].used && memcmp(peers[slot].addr, addr, 6))) {
-            for (unsigned i = 1; i < kElectionPeers; ++i)
+            int stale = -1;
+            for (unsigned i = 0; i < kElectionPeers; ++i) {
+                if (nowUS >= peers[i].heardUS && nowUS - peers[i].heardUS >= kElectionPeerStaleUS) {
+                    if (stale < 0 || peers[i].heardUS < peers[stale].heardUS) stale = int(i);
+                }
                 if (peers[i].heardUS < peers[oldest].heardUS) oldest = int(i);
-            if (slot < 0 || peers[slot].used) slot = oldest;
+            }
+            if (slot < 0 || peers[slot].used) slot = stale >= 0 ? stale : oldest;
         }
         ElectionPeer &p = peers[slot];
         if (!p.used || memcmp(p.addr, addr, 6)) {
@@ -457,6 +462,54 @@ struct Election {
             r.clock = clockFromSync(p.sync, p.syncHeardUS);
             r.clockValid = true;
         }
+        if (resolved) *resolved = true;
+        return r;
+    }
+
+    // Follow a pinned peer's sync tree (e.g. active high-throughput transfer peer) when it is fresh,
+    // loop-free, and carries a valid fresh clock matching runApple's AW/presence requirements.
+    ElectionResult runPinnedPeer(const uint8_t *self, const uint8_t *peerAddr,
+                                 uint32_t selfMetric, uint32_t selfCounter,
+                                 uint64_t nowUS, bool *resolved) const {
+        ElectionResult r{};
+        r.peer = -1;
+        if (self) {
+            memcpy(r.master, self, 6);
+            memcpy(r.sync, self, 6);
+        }
+        r.masterMetric = selfMetric;
+        r.masterCounter = selfCounter;
+        r.clock = ownClock();
+        r.following = false;
+        r.clockValid = false;
+        if (resolved) *resolved = false;
+        static const uint8_t zero[6] = {};
+        if (!self || !peerAddr || !memcmp(peerAddr, self, 6) || !memcmp(peerAddr, zero, 6) || (peerAddr[0] & 1))
+            return r;
+        int found = -1;
+        for (unsigned i = 0; i < kElectionPeers; ++i) {
+            const ElectionPeer &p = peers[i];
+            if (p.used && !memcmp(p.addr, peerAddr, 6)) { found = int(i); break; }
+        }
+        if (found < 0) return r;
+        const ElectionPeer &p = peers[found];
+        if (nowUS < p.heardUS || nowUS - p.heardUS >= kElectionPeerStaleUS) return r;
+        if (!p.view.masterCounter || p.view.height + 1 > kElectionMaxHeight) return r;
+        if (!memcmp(p.view.sync, self, 6) || !memcmp(p.view.master, self, 6) ||
+            !memcmp(p.view.master, kElectionProhibitedRoot, 6)) return r;
+        if (!p.haveSync || nowUS < p.syncHeardUS || nowUS - p.syncHeardUS >= kElectionClockStaleUS ||
+            !p.sync.awPeriodTU) return r;
+        if (p.sync.awPeriodTU != 16 || p.sync.awExtTU != 16 || p.sync.awCommonTU != 16 ||
+            p.sync.presenceMode < 1 || p.sync.presenceMode > 4) return r;
+        r.peer = found;
+        r.following = true;
+        memcpy(r.master, p.view.master, 6);
+        memcpy(r.sync, p.addr, 6);
+        r.masterMetric = p.view.masterMetric;
+        r.masterCounter = p.view.masterCounter;
+        r.height = p.view.height + 1;
+        r.clock = clockFromSync(p.sync, p.syncHeardUS);
+        r.clockValid = true;
         if (resolved) *resolved = true;
         return r;
     }
