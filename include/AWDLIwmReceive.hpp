@@ -52,6 +52,35 @@ inline bool dropNonAwdlDataFromListener(const uint8_t *frame, size_t length,
         (frame[0] & 0x0c) == 0x08 && memcmp(frame + 16, kIwmRxAwdlBssid, sizeof(kIwmRxAwdlBssid));
 }
 
+// The firmware's listener context enables IWM_MAC_FILTER_IN_CONTROL_AND_MGMT
+// on the shared PHY, so it also receives non-AWDL management and control frames
+// (such as neighbor beacons and probe requests/responses) on the same channel.
+// Drop them before net80211 and rate control when not scanning so they cannot
+// overwrite the associated station's ni_rssi, sequence tracking, or last_rssi.
+inline bool dropNonAwdlMgmtOrCtrlFromListener(const uint8_t *frame, size_t length,
+                                              uint8_t macContext, uint8_t stationMacId = 0,
+                                              const uint8_t *associatedBssid = nullptr)
+{
+    if (!frame || length < 10)
+        return false;
+    const uint8_t type = frame[0] & 0x0c;
+    const bool listenerOnly = isIwmAwdlListenerContext(macContext) &&
+        !isIwmMacContext(macContext, stationMacId);
+    if (type == 0x04) // Control frame matched only by the listener context.
+        return listenerOnly;
+    if (type != 0x00 || length < 24)
+        return false;
+    // Preserve AWDL-BSSID management frames (AWDL sync/MI and AWDL ADDBA).
+    if (!memcmp(frame + 16, kIwmRxAwdlBssid, sizeof(kIwmRxAwdlBssid)))
+        return false;
+    // Preserve management frames from the currently associated AP.
+    if (associatedBssid && !memcmp(frame + 16, associatedBssid, 6))
+        return false;
+    // Drop non-AWDL management frames matched only by the listener context, or
+    // any foreign-BSSID management frame while associated on the shared PHY.
+    return listenerOnly || associatedBssid != nullptr;
+}
+
 // The firmware reports an MPDU without its FCS. A frame with DS bits set has
 // an address 3 whose meaning can differ from BSSID, so leave it to net80211.
 inline IwmRxFrame inspectIwmRx(const uint8_t *frame, size_t length, unsigned channel,
