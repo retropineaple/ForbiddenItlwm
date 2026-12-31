@@ -15,6 +15,7 @@ constexpr size_t peerTLVSuffixBytes = 12;       // Data rate capabilities (7).
 struct ElectionAdvert {
     uint8_t master[6], sync[6];
     uint32_t height, masterMetric, masterCounter;
+    uint32_t selfMetric;  // 0 keeps the template's selfMetric; non-zero caps outgoing TLV 5/24 selfMetric.
 };
 
 // Our own metric and counter as macOS put them in the template's election v2 TLV (24).
@@ -88,10 +89,13 @@ inline bool extendWithPeerTLVs(uint8_t *tlvs, size_t *length, size_t capacity, c
     }
     const size_t suffix = nativeRates ? 0 : peerTLVSuffixBytes;
     if (!election || capacity - (old - replacedBytes) < peerTLVPrefixBytes + suffix) return false;
-    const uint32_t metric = read32(election + 24);
+    uint32_t metric = read32(election + 24);
+    if (election2 && election2->selfMetric && election2->selfMetric < metric)
+        metric = election2->selfMetric;
     if (election2) {
         // macOS's election v2 TLV gets the elected master, our sync node, the master's counter,
-        // our distance and the master's metric; our own metric and counter stay as macOS set them.
+        // our distance and the master's metric; our own metric stays as macOS set it unless
+        // capped by election2->selfMetric (e.g. single-channel standalone iwm).
         uint8_t *v = const_cast<uint8_t *>(election);
         for (unsigned i = 0; i < 6; ++i) { v[i] = election2->master[i]; v[6 + i] = election2->sync[i]; }
         // When we are the master, its counter is our own from this template, as on Apple devices (master
@@ -102,6 +106,8 @@ inline bool extendWithPeerTLVs(uint8_t *tlvs, size_t *length, size_t capacity, c
         write32(v + 12, selfMaster ? read32(election + 36) : election2->masterCounter);
         write32(v + 16, election2->height);
         write32(v + 20, election2->masterMetric);
+        if (election2->selfMetric)
+            write32(v + 24, metric);
     }
     // A legacy listener advertises only the one-stream rate set it can serve.
     if (replacedBytes) {

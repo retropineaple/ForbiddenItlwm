@@ -12,6 +12,7 @@
 #include <IOKit/pwr_mgt/RootDomain.h>
 #endif
 #include <AWDLElection.hpp>
+#include <AWDLPeerCache.hpp>
 #include <ItlInfraReport.hpp>
 #include "AutoUnlockRanging.hpp"
 
@@ -76,6 +77,9 @@ extern void itlAWDLTrafficRegistration(const ItlAWDL::TrafficRegistration &);
 extern void itlAWDLTrafficRegistrationClear();
 extern bool itlAWDLSetLowLatency(const uint8_t *params, size_t length);
 extern void itlAWDLLowLatencyClear();
+extern bool itlAWDLIwmUmiEnabled();
+extern bool itlAWDLIwmVht80Active();
+extern void itlAWDLIwmSyncNotify(bool enabled);
 static bool itlAWDLUmiOn()
 {
     static int cached = -1;
@@ -263,12 +267,29 @@ extern bool itlAWDLAwEnd(uint8_t *out, size_t length);
 // the iwx functions above stay the default.
 extern bool itlAWDLAwStartIwm(uint8_t *out36, uint64_t *nextInUS);
 extern bool itlAWDLAwEndIwm(uint8_t *out, size_t length);
+extern bool itlAWDLDataCounts(uint32_t *rxPkts, uint32_t *txPkts);
+extern bool itlAWDLDataCountsIwm(uint32_t *rxPkts, uint32_t *txPkts);
+extern unsigned itlAWDLDataPeers(ItlAWDL::DataPeer *out, unsigned max, uint64_t withinUS, uint64_t *nowUS);
+extern unsigned itlAWDLDataPeersIwm(ItlAWDL::DataPeer *out, unsigned max, uint64_t withinUS, uint64_t *nowUS);
 static bool (*itlAwStartBuilder)(uint8_t *, uint64_t *) = itlAWDLAwStart;
 static bool (*itlAwEndBuilder)(uint8_t *, size_t) = itlAWDLAwEnd;
+static bool (*itlDataCountsProvider)(uint32_t *, uint32_t *) = itlAWDLDataCounts;
+static unsigned (*itlDataPeersProvider)(ItlAWDL::DataPeer *, unsigned, uint64_t, uint64_t *) = itlAWDLDataPeers;
+#if defined(ITL_AWDL_NATIVE)
+namespace ItlAWDL { struct ElectionAdvert; struct Clock; }
+extern bool itlAWDLClockState(ItlAWDL::ElectionAdvert *advert, ItlAWDL::Clock *clock);
+extern bool itlAWDLClockStateIwm(ItlAWDL::ElectionAdvert *advert, ItlAWDL::Clock *clock);
+static bool (*itlClockStateProvider)(ItlAWDL::ElectionAdvert *, ItlAWDL::Clock *) = itlAWDLClockState;
+#endif
 void itlAWDLBuildersUseIwm(bool use)
 {
     itlAwStartBuilder = use ? itlAWDLAwStartIwm : itlAWDLAwStart;
     itlAwEndBuilder = use ? itlAWDLAwEndIwm : itlAWDLAwEnd;
+    itlDataCountsProvider = use ? itlAWDLDataCountsIwm : itlAWDLDataCounts;
+    itlDataPeersProvider = use ? itlAWDLDataPeersIwm : itlAWDLDataPeers;
+#if defined(ITL_AWDL_NATIVE)
+    itlClockStateProvider = use ? itlAWDLClockStateIwm : itlAWDLClockState;
+#endif
 }
 // True once the iwm backend registered its AW builders (ItlIwm.cpp attach). The changes made in
 // this shared file for iwm (posting AW events through the controller, the copyFrameConfiguration
@@ -1179,7 +1200,7 @@ void ItlAWDLInterface::runPeerCache()
         ItlAWDL::DataPeer peers[ItlAWDL::PeerCacheRequests::kPeers];
         uint8_t due[ItlAWDL::PeerCacheRequests::kPeers][6];
         uint64_t nowUS = 0;
-        const unsigned n = itlAWDLDataPeers(peers, ItlAWDL::PeerCacheRequests::kPeers, 2000000, &nowUS);
+        const unsigned n = itlDataPeersProvider(peers, ItlAWDL::PeerCacheRequests::kPeers, 2000000, &nowUS);
         // -itlnopeercachereq stops only the driver's own cache requests (none due): the peers are still tracked, and
         // their activity times below still go to IO80211.
         const unsigned d = peerCache.due(peers, n, nowUS, due, peerCacheAsk ? ItlAWDL::PeerCacheRequests::kPeers : 0);
@@ -1339,7 +1360,7 @@ IOReturn ItlAWDLInterface::noteOobRequest(const apple80211_awdl_oob_request *dat
 IOReturn ItlAWDLInterface::setAWDL_OOB_REQUEST(apple80211_awdl_oob_request *data)
 {
     const IOReturn result = noteOobRequest(data, "setAWDL_OOB_REQUEST");
-    if (result == kIOReturnSuccess && (itlAWDLUmiOn() || companionLLW != nullptr))
+    if (result == kIOReturnSuccess && (itlAWDLUmiOn() || itlAWDLIwmUmiEnabled() || companionLLW != nullptr))
         storeUnicastMI(data);
     return result;
 }
@@ -1404,7 +1425,7 @@ void ItlAWDLInterface::storeUnicastMI(const apple80211_awdl_oob_request *data)
 }
 
 bool ItlAWDLInterface::takeUnicastMI(uint8_t *output, size_t capacity, size_t *written, uint8_t peer[6], uint64_t nowUS,
-                                     const uint8_t *execSlots)
+                                     const uint8_t *execSlots, uint8_t iwmChannel)
 {
     if (!configurationLock || !output || !written || !peer)
         return false;
@@ -1428,7 +1449,7 @@ bool ItlAWDLInterface::takeUnicastMI(uint8_t *output, size_t capacity, size_t *w
         ++umiStale;
         noteUnicastMIStatus(peer, false);
     } else if (length) {
-        built = buildMITLVs(mi, length, output, capacity, written, execSlots);
+        built = buildMITLVs(mi, length, output, capacity, written, execSlots, iwmChannel);
         if (!built) {
             ++umiBuildFailed;
             noteUnicastMIStatus(peer, false);
@@ -1457,7 +1478,7 @@ void ItlAWDLInterface::publishUnicastMI()
 
 bool ItlAWDLInterface::unicastMIStatusOn() const
 {
-    return itlAWDLUmiOn() || companionLLW != nullptr;
+    return itlAWDLUmiOn() || itlAWDLIwmUmiEnabled() || companionLLW != nullptr;
 }
 
 extern void itlAWDLUmiStatusKick();
@@ -1617,6 +1638,37 @@ static bool itlAWDLTwoStreams()
     return cached == 1 && gItlAWDLCardStreams != 1;
 }
 
+// -itlawdliwm2ssadv / -itlawdliwm80cls (also enabled by -itlawdliwmfull): what the iwm
+// path tells the peer in the AWDL data-rate TLV (7) and channel-sequence TLV (18). It used
+// to say one RX stream and a 20 MHz operating class whatever the link did; the peer's rate
+// control then stops at HT MCS 7 20 MHz 1x1 SGI (72 Mbit/s, read back with -itlawdlrxdiag),
+// which caps peer -> Mac at ~7 MB/s.
+static bool itlAWDLIwmTwoStreamsAdv()
+{
+    static int cached = -1;
+    if (cached < 0) {
+        int dummy = 0;
+        const bool on = PE_parse_boot_argn("-itlawdliwm2ssadv", &dummy, sizeof(dummy)) ||
+            PE_parse_boot_argn("-itlawdliwmfull", &dummy, sizeof(dummy));
+        const bool off = PE_parse_boot_argn("-itlawdlno2ssadv", &dummy, sizeof(dummy));
+        cached = (on && !off) ? 1 : 0;
+    }
+    return cached == 1 && gItlAWDLCardStreams != 1;
+}
+
+static bool itlAWDLIwm80Class()
+{
+    static int cached = -1;
+    if (cached < 0) {
+        int dummy = 0;
+        const bool on = PE_parse_boot_argn("-itlawdliwm80cls", &dummy, sizeof(dummy)) ||
+            PE_parse_boot_argn("-itlawdliwmfull", &dummy, sizeof(dummy));
+        const bool off = PE_parse_boot_argn("-itlawdlno80cls", &dummy, sizeof(dummy));
+        cached = (on && !off) ? 1 : 0;
+    }
+    return cached == 1 && itlAWDLIwmVht80Active();
+}
+
 bool ItlAWDLInterface::copyMasterIndication(uint8_t *output, size_t capacity, size_t *written,
                                             const uint8_t *execSlots, uint8_t iwmChannel)
 {
@@ -1650,18 +1702,21 @@ bool ItlAWDLInterface::buildMITLVs(const uint8_t *mi, size_t miLength, uint8_t *
     const bool exec = execSlots != nullptr;
     ItlAWDL::ElectionAdvert electAdvert{};
     ItlAWDL::Clock electClock = ItlAWDL::ownClock();
-    const bool elect = !iwmChannel && itlAWDLClockState(&electAdvert, &electClock);
+    const bool elect = !(iwmChannel && exec) && itlClockStateProvider(&electAdvert, &electClock);
     const uint8_t channel = iwmChannel ? iwmChannel : uint8_t(itlAWDLFixedChannel());
-    const bool twoStreams = !iwmChannel && itlAWDLTwoStreams();
+    const uint8_t chanClass = iwmChannel ? (itlAWDLIwm80Class() ? 128 : 0)
+                                         : uint8_t(itlAWDLChannelClass());
+    const bool twoStreams = iwmChannel ? itlAWDLIwmTwoStreamsAdv() : itlAWDLTwoStreams();
     bool built = miLength && ItlAWDL::buildMasterIndicationTLVs(mi, miLength, localFrameAddress,
                                                           scratch, capacity, &length, channel,
-                                                          iwmChannel ? 0 : uint8_t(itlAWDLChannelClass()), twoStreams,
+                                                          chanClass, twoStreams,
                                                           execSlots, elect ? &electAdvert : nullptr, iwmChannel != 0);
     if (!built && (exec || elect)) {
         length = 0;
         built = miLength && ItlAWDL::buildMasterIndicationTLVs(mi, miLength, localFrameAddress,
                                                           scratch, capacity, &length, channel,
-                                                          uint8_t(itlAWDLChannelClass()), twoStreams);
+                                                          chanClass, twoStreams,
+                                                          nullptr, nullptr, iwmChannel != 0);
     }
     if (built && length <= capacity) {
         memcpy(output, scratch, length);
@@ -1682,7 +1737,8 @@ IOReturn ItlAWDLInterface::setAWDL_SYNC_ENABLED(apple80211_awdl_sync_enabled *da
     }
     if (result == kIOReturnSuccess && nativeState.accept) {
         setProperty("ItlwmAWDLSyncEnabledRequested", data->enabled, 32);
-        itlAWDLSyncOn = data->enabled ? 1 : 0;
+        __atomic_store_n(&itlAWDLSyncOn, data->enabled ? 1U : 0U, __ATOMIC_RELEASE);
+        itlAWDLIwmSyncNotify(data->enabled != 0);
         if (!data->enabled) {
             itlAWDLTrafficRegistrationClear();
             itlAWDLLowLatencyClear();
@@ -3548,9 +3604,9 @@ IOReturn AirportItlwm::buildAWDLSyncProbe(mbuf_t *packet, uint64_t nowUS, uint8_
     // a unicast MI macOS asked for goes first, to its peer, and doesn't count as the MI turn.
     uint8_t umiPeer[6] = {};
     size_t umiLength = 0;
-    const bool isUMI = !iwmChannel && itlAWDLUmiPending && itlAWDLUmiGo &&
+    const bool isUMI = !rocPlanRequested && itlAWDLUmiPending && itlAWDLUmiGo &&
         interface->takeUnicastMI(snapshot->staticTLVs, sizeof(snapshot->staticTLVs), &umiLength, umiPeer, nowUS,
-                                 execPlan);
+                                 execPlan, iwmChannel);
     const bool wantMI = !isUMI && (itlAWDLForceMI || (awdlProbeSequence & 1));   // forced MI
     size_t miLength = isUMI ? umiLength : 0;
     const bool isMI = isUMI || (wantMI &&
@@ -3602,12 +3658,15 @@ IOReturn AirportItlwm::buildAWDLSyncProbe(mbuf_t *packet, uint64_t nowUS, uint8_
     }
     ItlAWDL::ElectionAdvert electAdvert{};
     ItlAWDL::Clock electClock = ItlAWDL::ownClock();
-    const bool elect = !iwmChannel && itlAWDLClockState(&electAdvert, &electClock);
+    const bool elect = !rocPlanRequested && itlClockStateProvider(&electAdvert, &electClock);
     const uint8_t fixedChannel = iwmChannel ? iwmChannel : uint8_t(itlAWDLFixedChannel());
+    const uint8_t iwmClass = iwmChannel ? (itlAWDLIwm80Class() ? 128 : 0)
+                                        : uint8_t(itlAWDLChannelClass());
+    const bool iwmStreams = iwmChannel ? itlAWDLIwmTwoStreamsAdv() : itlAWDLTwoStreams();
     if (valid && !isMI && (awdlExtendFrames || iwmChannel) &&
         !ItlAWDL::extendWithPeerTLVs(snapshot->staticTLVs, &snapshot->templateLength,
                                      sizeof(snapshot->staticTLVs), snapshot->address, fixedChannel,
-                                     iwmChannel ? 0 : uint8_t(itlAWDLChannelClass()), !iwmChannel && itlAWDLTwoStreams(),
+                                     iwmClass, iwmStreams,
                                      execPlan,
                                      elect ? &electAdvert : nullptr, iwmChannel != 0))
     {
@@ -3672,6 +3731,8 @@ IOReturn AirportItlwm::buildAWDLSyncProbe(mbuf_t *packet, uint64_t nowUS, uint8_
         }
     }
     IODelete(snapshot, ItlAWDLInterface::FrameConfiguration, 1);
+    if (isUMI && error != kIOReturnSuccess)
+        interface->noteUnicastMIStatus(umiPeer, false);
     interface->release();
     // A failed frame still moves the sequence on, so a failing MI doesn't hold the alternation on itself.
     if (error != kIOReturnSuccess)
@@ -4134,7 +4195,7 @@ static void itlReportAWDLData(AirportItlwm *self)
     // Supported-builds audit: these offsets were checked on the verified kernel + macOS pairs. Like the master
     // indication copy, this runs there, and with -itlawdlanybuild on any other build (itlAWDLBuildForced).
     if (itlAwdlStatsState != 2 || !self || !self->fAWDLInterface || !(itlAWDLBuildVerified() || itlAWDLBuildForced()) ||
-        !itlAWDLDataCounts(&rx, &tx))
+        !itlDataCountsProvider(&rx, &tx))
         return;
     ++itlAwdlStatsCalls;
     const uint32_t rxDelta = itlAwdlStatsPrimed && rx >= itlAwdlStatsLastRx ? rx - itlAwdlStatsLastRx : 0;

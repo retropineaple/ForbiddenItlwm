@@ -74,6 +74,8 @@ struct ieee80211com {
     ieee80211_node *ic_bss;
     struct { ifmedia_entry *ifm_cur; } ic_media;
     int (*ic_newstate)(ieee80211com *, ieee80211_state, int);
+    bool ic_wcl_scan_in_progress;
+    bool ic_awdl_data_busy;
 };
 #define IC2IFP(ic) (&(ic)->ic_if)
 struct iwm_umac_scan_abort { int unused; };

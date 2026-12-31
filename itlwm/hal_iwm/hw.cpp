@@ -849,7 +849,11 @@ iwm_nic_rx_mq_init(struct iwm_softc *sc)
     
     iwm_nic_unlock(sc);
     
+#if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
+    IWM_WRITE_1(sc, IWM_CSR_INT_COALESCING, awdlIntCoalescing);
+#else
     IWM_WRITE_1(sc, IWM_CSR_INT_COALESCING, IWM_HOST_INT_TIMEOUT_DEF);
+#endif
     
     IWM_WRITE(sc, IWM_RFH_Q0_FRBDCB_WIDX_TRG, 8);
     
@@ -889,7 +893,11 @@ iwm_nic_rx_legacy_init(struct iwm_softc *sc)
               IWM_FH_RCSR_RX_CONFIG_REG_VAL_RB_SIZE_4K        |
               IWM_RX_QUEUE_SIZE_LOG << IWM_FH_RCSR_RX_CONFIG_RBDCB_SIZE_POS);
     
+#if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
+    IWM_WRITE_1(sc, IWM_CSR_INT_COALESCING, awdlIntCoalescing);
+#else
     IWM_WRITE_1(sc, IWM_CSR_INT_COALESCING, IWM_HOST_INT_TIMEOUT_DEF);
+#endif
     
     /* W/A for interrupt coalescing bug in 7260 and 3160 */
     if (sc->host_interrupt_operation_mode)

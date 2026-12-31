@@ -165,6 +165,46 @@ int main()
                                         listenerMask | (1U << 2), 2));
     infrastructure[0] = 0xd0; // management remains available for ADDBA and other station handling
     assert(!dropNonAwdlDataFromListener(infrastructure, dataLength, kIwmRxAwdlListenerMacId));
+
+    // Non-AWDL management and control frames from the shared-PHY listener must
+    // be dropped so neighbor AP beacons/probes cannot overwrite ni_rssi or
+    // rate-control last_rssi, while associated-AP and AWDL frames are kept.
+    const uint8_t apBssid[6] = {0x02, 0x11, 0x22, 0x33, 0x44, 0x55};
+    uint8_t neighborBeacon[64] = {0x80};
+    memset(neighborBeacon + 4, 0xff, 6);
+    memset(neighborBeacon + 10, 0x33, 6);
+    memset(neighborBeacon + 16, 0x33, 6);
+    assert(dropNonAwdlMgmtOrCtrlFromListener(neighborBeacon, sizeof(neighborBeacon), listenerMask));
+    assert(dropNonAwdlMgmtOrCtrlFromListener(neighborBeacon, sizeof(neighborBeacon),
+                                             stationMask | listenerMask, 0, apBssid));
+    assert(dropNonAwdlMgmtOrCtrlFromListener(neighborBeacon, sizeof(neighborBeacon),
+                                             0xff, 0, apBssid));
+    assert(!dropNonAwdlMgmtOrCtrlFromListener(neighborBeacon, sizeof(neighborBeacon),
+                                              stationMask, 0, nullptr));
+
+    uint8_t probeReq[48] = {0x40};
+    memset(probeReq + 4, 0xff, 6);
+    memset(probeReq + 10, 0x44, 6);
+    memset(probeReq + 16, 0xff, 6);
+    assert(dropNonAwdlMgmtOrCtrlFromListener(probeReq, sizeof(probeReq), listenerMask, 0, apBssid));
+
+    uint8_t apBeacon[64] = {0x80};
+    memset(apBeacon + 4, 0xff, 6);
+    memcpy(apBeacon + 10, apBssid, 6);
+    memcpy(apBeacon + 16, apBssid, 6);
+    assert(!dropNonAwdlMgmtOrCtrlFromListener(apBeacon, sizeof(apBeacon), listenerMask, 0, apBssid));
+    assert(!dropNonAwdlMgmtOrCtrlFromListener(apBeacon, sizeof(apBeacon),
+                                              stationMask | listenerMask, 0, apBssid));
+
+    assert(!dropNonAwdlMgmtOrCtrlFromListener(action, length, listenerMask, 0, apBssid));
+    assert(!dropNonAwdlMgmtOrCtrlFromListener(addba, sizeof(addba), listenerMask, 0, apBssid));
+    assert(!dropNonAwdlMgmtOrCtrlFromListener(data, dataLength, listenerMask, 0, apBssid));
+
+    uint8_t ctrlBar[24] = {0x84};
+    assert(dropNonAwdlMgmtOrCtrlFromListener(ctrlBar, sizeof(ctrlBar), listenerMask, 0, apBssid));
+    assert(!dropNonAwdlMgmtOrCtrlFromListener(ctrlBar, sizeof(ctrlBar),
+                                              stationMask | listenerMask, 0, apBssid));
+    assert(!dropNonAwdlMgmtOrCtrlFromListener(ctrlBar, sizeof(ctrlBar), stationMask, 0, apBssid));
     assert(copyIwmRxForNative(data, dataLength, monitor, sizeof(monitor)));
     DataFrameView view;
     assert(parseDataFrame(monitor, dataLength + 4, true, &view) == ParseResult::Valid);

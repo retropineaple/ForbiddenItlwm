@@ -112,17 +112,19 @@ struct ItlAWDLInterface {{
     uint64_t umiAtUS = 0;
     uint32_t umiStale = 0, umiBuildFailed = 0;
     unsigned statusNotes = 0;
+    uint8_t lastBuildIwmChannel = 0;
 
     void publishUnicastMI() {{}}
     void noteUnicastMIStatus(const uint8_t *, bool) {{ ++statusNotes; }}
-    bool buildMITLVs(const uint8_t *mi, size_t len, uint8_t *out, size_t cap, size_t *written, const uint8_t *) {{
+    bool buildMITLVs(const uint8_t *mi, size_t len, uint8_t *out, size_t cap, size_t *written, const uint8_t *, uint8_t iwmChannel = 0) {{
+        lastBuildIwmChannel = iwmChannel;
         if (len > cap) return false;
         memcpy(out, mi, len);
         *written = len;
         return true;
     }}
     bool takeUnicastMI(uint8_t *output, size_t capacity, size_t *written, uint8_t peer[6], uint64_t nowUS,
-                       const uint8_t *execSlots);
+                       const uint8_t *execSlots, uint8_t iwmChannel = 0);
 }};
 
 {take_body}
@@ -170,6 +172,20 @@ int main() {{
     size_t written = 0;
     assert(awdl.takeUnicastMI(out, sizeof(out), &written, outPeer, 1001000ULL, nullptr));
     assert(itlAWDLUmiPending == 0 && written == sizeof(payload) && memcmp(outPeer, peer, 6) == 0 && !cfgLock.held);
+    assert(awdl.lastBuildIwmChannel == 0);
+
+    // 4. takeUnicastMI forwards iwmChannel into buildMITLVs.
+    memcpy(awdl.umiBody, payload, sizeof(payload));
+    memcpy(awdl.umiPeer, peer, 6);
+    awdl.umiLength = sizeof(payload);
+    awdl.umiAtUS = 1002000ULL;
+    itlAWDLUmiPending = 1;
+    written = 0;
+    memset(out, 0, sizeof(out));
+    memset(outPeer, 0, sizeof(outPeer));
+    assert(awdl.takeUnicastMI(out, sizeof(out), &written, outPeer, 1003000ULL, nullptr, 149));
+    assert(itlAWDLUmiPending == 0 && written == sizeof(payload) && memcmp(outPeer, peer, 6) == 0 && !cfgLock.held);
+    assert(awdl.lastBuildIwmChannel == 149);
 
     std::puts("awdl_umi_sync: UMI pending lock ordering and timer kick/teardown passed (host mocks only)");
     return 0;

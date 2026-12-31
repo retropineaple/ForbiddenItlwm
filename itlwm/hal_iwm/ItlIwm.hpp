@@ -33,10 +33,19 @@
 #include <HAL/ItlDriverInfo.hpp>
 #include <HAL/ItlDriverController.hpp>
 #include "ItlAWDLTargets.hpp"
+constexpr int kIwmAwdlPeerStaId = 3;
 #if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
+#include "IwmAWDLPolicy.hpp"
 #include "IwmAWDLRoc.hpp"
 #include <AWDLPeerSchedule.hpp>
+#include <AWDLIwmSyncGate.hpp>
 #include <AWDLBlockAck.hpp>
+#include <AWDLIwmDataActivity.hpp>
+#include <AWDLIwmRxReorder.hpp>
+#include <AWDLIwmTxRate.hpp>
+#include <AWDLPeerProbe.hpp>
+#include <AWDLElection.hpp>
+#include <AWDLIwmSyncSched.hpp>
 #endif
 namespace ItlIwmAWDL { struct RocMccProfile; }
 
@@ -282,7 +291,13 @@ public:
     int    iwm_rx_hwdecrypt(struct iwm_softc *, mbuf_t, uint32_t,
                struct ieee80211_rxinfo *);
 #if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
-    bool   iwm_awdl_receive(struct iwm_softc *, mbuf_t, unsigned, int32_t, uint8_t);
+    bool   iwm_awdl_receive(struct iwm_softc *, mbuf_t, unsigned, int32_t, uint8_t,
+                            const struct iwm_rx_mpdu_desc * = nullptr);
+    void   iwm_awdl_rx_reorder_reset();
+    void   iwm_awdl_rx_reorder_flush_and_reset();
+    void   iwm_awdl_rx_reorder_flush_tid(uint8_t tid);
+    void   iwm_awdl_rx_reorder_bar(uint8_t baid, uint16_t nssn);
+    void   iwm_awdl_rx_reorder_expire(uint64_t nowUS);
     void   iwm_awdl_publish_rx(struct iwm_softc *);
 #endif
     int    iwm_ccmp_decap(struct iwm_softc *, mbuf_t,
@@ -337,8 +352,10 @@ public:
     int    iwm_awdl_tx_teardown(struct iwm_softc *);
     void   iwm_awdl_tx_reset();
     int    iwm_awdl_tx_tick(struct iwm_softc *, uint8_t channel, const uint8_t *address);
+    void   iwm_awdl_peer_tx_pause_step(struct iwm_softc *, bool wantPause);
+    int    iwm_awdl_rxba_tick(struct iwm_softc *sc);
     void   iwm_awdl_tx_publish();
-    void   iwm_awdl_tx_complete(struct iwm_softc *, struct iwm_tx_resp *, uint8_t index);
+    void   iwm_awdl_tx_complete(struct iwm_softc *, struct iwm_tx_resp *, uint8_t index, int qid, uint8_t staId);
     void   iwm_awdl_ba_notif(struct iwm_softc *, struct iwm_ba_notif *);
     int    iwm_awdl_tx_submit(struct iwm_softc *, mbuf_t, const uint8_t *address);
     void   iwm_awdl_roc_tx_tick(uint64_t now);
@@ -489,10 +506,12 @@ private:
         uint32_t stuck = 0;
         uint32_t refusedChannel = 0;
         uint32_t data = 0;
+        uint32_t bigData = 0;
         uint32_t dataOK = 0;
         uint32_t dataFailed = 0;
         uint32_t rate = 0;
         uint32_t antenna = 0;
+        uint32_t rateFlags = 0; // last AWDL TX rate_n_flags handed to firmware
         uint32_t aggRuns = 0;   // D10: tx completions that covered more than one frame
         uint32_t aggFrames = 0; // total frames those completions covered
         uint32_t aggMax = 0;    // largest single completion run
@@ -500,7 +519,18 @@ private:
         uint32_t aggBaTxed = 0; // frames the firmware reported as sent in those BA notifications
         uint32_t aggBaAcked = 0;// of those, acknowledged
         uint32_t aggBaMax = 0;  // largest txed in one BA notification
+        uint32_t aggLastRate = 0;    // tx_resp->initial_rate on last A-MPDU TX response
+        uint32_t aggLastFail = 0;    // tx_resp->failure_frame on last A-MPDU TX response
+        uint32_t singleLastRate = 0; // tx_resp->initial_rate on last agg-queue single-frame response
+        uint32_t singleLastFail = 0; // tx_resp->failure_frame on last agg-queue single-frame response
         uint32_t queueConflict = 0; // setup refused because the AP link owns the queue
+        uint32_t txGapCount = 0;    // bulk UnicastData submit-to-submit intervals (<200ms)
+        uint32_t txGapOver1ms = 0;
+        uint32_t txGapOver3ms = 0;
+        uint32_t txGapOver5ms = 0;
+        uint32_t txGapMaxUS = 0;
+        uint64_t txGapSumUS = 0;
+        uint64_t txLastSubmitUS = 0;
     } awdlTx;
 #endif
 
@@ -515,8 +545,27 @@ public:
     // work loop and need the peer schedule and the synced peer's address.
     ItlAWDL::PeerSchedule &iwmAwSyncSched() { return awdlAwSyncSched; }
     const uint8_t *iwmAwSyncAddr() const { return awdlAwSyncAddr; }
+    bool iwmAwdlDataCounts(uint32_t *rxPkts, uint32_t *txPkts) const;
+    unsigned iwmAwdlDataPeers(ItlAWDL::DataPeer *out, unsigned max, uint64_t withinUS, uint64_t *nowUS) const;
+    struct IwmElectionSnapshot {
+        bool active;
+        bool following;
+        bool clockValid;
+        uint64_t runUS;
+        ItlAWDL::ElectionAdvert advert;
+        ItlAWDL::Clock clock;
+    };
+    bool iwmAwdlElectionSnapshot(IwmElectionSnapshot *out) const;
+    bool iwmAwdlClockState(ItlAWDL::ElectionAdvert *advert, ItlAWDL::Clock *clock) const;
+    bool iwmAwdlUmiActive() const { return !dmaDetaching && awdlUmiEnabled && awdlTxEnabled && !awdlBlocked; }
     // -itlawdlunassoc: WCL.cpp asks whether the standalone listener may run unassociated.
     bool iwmAwdlStandaloneActive() const { return awdlStandaloneEnabled; }
+    // AirportItlwmV2.cpp: only advertise 80 MHz operating class (128) when the active
+    // AWDL TX/PHY path is actually configured for VHT80.
+    bool iwmAwdlVht80Active() const { return !awdlTx.ready || awdlVht80Active; }
+    // AirportItlwmV2.cpp: wake the AWDL task immediately when macOS turns AWDL
+    // back on while dual-PHY is parked in awdl-off.
+    void iwmAwdlWakeFromSync();
 #endif
 
 #if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
@@ -528,6 +577,8 @@ private:
     bool iwm_awdl_active(struct iwm_softc *);
     unsigned iwm_awdl_associated_channel();
     unsigned iwm_awdl_standalone_channel();
+    unsigned iwm_awdl_multi_channel(unsigned associated, uint8_t *wantWidth);
+    bool iwm_awdl_multi_phy_setup(unsigned channel, uint8_t wantWidth);
     unsigned iwm_awdl_station_channel();
     bool iwm_awdl_channel_permitted(unsigned);
     bool iwm_awdl_channel_listen_permitted(unsigned);
@@ -548,9 +599,22 @@ private:
     void iwm_awdl_fault(int error, bool firmwareInterrupt = false, const char *reason = nullptr);
     void iwm_awdl_publish();
     void iwm_aw_sync_note(const uint8_t *frame, size_t length, unsigned channel, uint64_t nowUS);
-    bool iwm_aw_sync_wait(uint64_t nowUS, uint64_t *waitUS, bool dozing = true);
+    void iwm_aw_sync_pin_peer(const uint8_t *peer, uint64_t nowUS, bool force = false, bool bigData = false);
+    bool iwm_aw_sync_wait(uint64_t nowUS, uint64_t *waitUS, bool dozing = true,
+                          bool allowAwayPause = false,
+                          uint64_t maxAwayWaitUS = ItlAWDL::IwmAwSyncGate::kAwayMaxWaitUS);
+    int  iwm_awdl_ensure_peer_sta(struct iwm_softc *sc, const uint8_t *peerAddr);
+    int  iwm_awdl_peer_sta_switch(struct iwm_softc *sc);
     int  iwm_awdl_ba_request(struct iwm_softc *sc);
     int  iwm_awdl_ba_apply(struct iwm_softc *sc);
+    int  iwm_awdl_ba_tx_delba_recover(struct iwm_softc *sc);
+    unsigned iwm_awdl_tx_pump(struct iwm_softc *sc, const uint8_t *address,
+                              unsigned budget, bool allowLqInit);
+    int  iwm_awdl_lq_apply(struct iwm_softc *sc, bool forceUpdate = false);
+    void iwm_awdl_rate_reset();
+    void iwm_awdl_election_run(struct iwm_softc *, uint64_t nowUS);
+    void iwm_awdl_election_reset();
+    void iwm_awdl_umi_done(bool acked);
     void iwm_aw_sync_publish();
     CTimeout *awdlTimer;
     struct task awdlTask;
@@ -563,6 +627,37 @@ private:
     bool awdlStandalonePhyDirty = false;
     unsigned awdlStandaloneChannel = 0;
     int awdlStandalonePhyResult = 0;
+    // -itlawdliwmmulti: give the AWDL listener its own PHY context (sc_phyctxt[1])
+    // and binding on an AWDL social channel (149 / 44 / 6) while the station stays
+    // associated on another AP channel (e.g. ch 48), using firmware DYNAMIC_QUOTA
+    // (aligned with hal_iwx -itlawdlcoexmulti).
+    static constexpr int kIwmAwdlMultiPhyId = 1;
+    bool awdlMultiEnabled = false;
+    bool awdlMultiForce20 = false;
+    bool awdlMultiActive = false;
+    uint8_t awdlMultiWidth = 0;
+    int awdlMultiPhyWidth = -1;
+    int awdlPhyBuildingId = -1;
+    int awdlMultiPhyResult = 0;
+    int awdlMultiPhyUncertainGen = -1;
+    int awdlMultiWide80FailedGen = -1;
+    int awdlMultiBindFailedGen = -1;
+    const char *awdlMultiState = "off";
+    uint32_t awdlMultiAdds = 0;
+    uint32_t awdlMultiFallbacks = 0;
+    // Honor macOS setAWDL_SYNC_ENABLED(0): suppress unsolicited sync TX while
+    // associated and park the dual-PHY secondary binding after multiOffGraceUS
+    // so firmware DYNAMIC_QUOTA stops MCC channel switching at idle.
+    bool awdlHonorOff = false;
+    bool awdlMultiOffParked = false;
+    bool awdlMultiLinkSettled = false;
+    unsigned awdlMultiLinkChan = 0;
+    int awdlMultiLinkGen = -1;
+    uint64_t awdlMultiLinkSeenUS = 0;
+    uint64_t awdlMultiOffSinceUS = 0;
+    uint32_t awdlMultiOffRemoves = 0;
+    uint32_t awdlMultiOffWakes = 0;
+    uint32_t awdlOffSyncSkips = 0;
     bool awdlForceMode, awdlDeviceMatch, awdlFirmwareMatch;
     bool awdlRxSampleEnabled;
     bool awdlRocEnabled, awdlRocBlocked, awdlRocPlanEnabled, awdlRocPlanReady;
@@ -571,10 +666,20 @@ private:
     ItlIwmAWDL::RocWindow awdlRoc;
     ItlIwmAWDL::RocMccProfile awdlRocMcc;
     ItlAWDL::IwmRxPeers awdlRocRxPeers;
+    ItlAWDL::IwmDataActivity awdlDataActivity = {};
+    bool awdlFullPreset = false;
     // Same-channel peer availability-window alignment (-itlawdliwmawsync). The
     // listener transmits blind today; this follows the peer's own sync so frames
     // land inside its availability window instead of whenever the radio is idle.
     bool awdlAwSyncEnabled = false;
+    // -itlawdlresync: on every AWDL context teardown/rebind (AP <-> standalone
+    // switch) forget a refuted peer schedule, let the first ADDBA request bypass
+    // the sync gate, resist foreign sync hijackers, and pin active data peers.
+    bool awdlResyncOnSwitch = false;
+    // -itlawdltx64: 64 frames per 2 ms TX tick instead of 32.
+    bool awdlTxBurst64 = false;
+    // -itlawdlnopaus: skip the sync-gate pause during bulk TX.
+    bool awdlTxNoPause = false;
     // M2 trial: send AWDL unicast data at 54 Mbps legacy instead of 24 (the
     // highest legacy rate; no firmware station change involved).
     bool awdlRate54 = false;
@@ -583,6 +688,10 @@ private:
     // data. Needs the station MIMO_EN_MIMO2 flag; falls back to SISO MCS7 when
     // the firmware/NVM does not expose both TX chains.
     bool awdlMimo2x2 = false;
+    // VHT 80 MHz 2x2 + SGI (-itlvht80): requires an 80 MHz association and
+    // MIMO2; falls back to HT 20 MHz if the firmware rejects the station flags.
+    bool awdlVht80 = false, awdlVht80Active = false;
+    uint32_t awdlVht80Fallbacks = 0;
     // M2c probe (-itlawdliwmba): ask the peer for a Block Ack session on TID 0
     // before any data path change, so we learn whether it accepts at all.
     bool awdlBaEnabled = false, awdlBaTried = false, awdlBaAccepted = false;
@@ -591,17 +700,115 @@ private:
     uint32_t awdlBaCalls = 0, awdlBaAttempts = 0, awdlBaSeen = 0;
     uint8_t awdlBaSample[40] = {};
     uint8_t awdlBaSampleLen = 0;
+    // -itlawdlrxba: accept the peer's inbound ADDBA requests (peer -> Mac data)
+    // and add a receive BA session on the AWDL peer station so the peer can
+    // aggregate its transmissions instead of sending one MPDU at a time.
+    static constexpr unsigned kIwmAwdlRxBaMaxSlots = 4;
+    struct AwdlRxBaSlot {
+        bool applied = false;
+        uint8_t tid = 0;
+        uint8_t baid = 0xff;
+        uint16_t ssn = 0;
+        uint64_t lastUsedUS = 0;
+        ItlAWDL::RxReorderBuffer<mbuf_t> reorder = {};
+    };
+    bool awdlRxBaEnabled = false, awdlRxBaPending = false, awdlRxBaApplied = false;
+    bool awdlRxReorderEnabled = true;
+    ItlAWDL::AddbaRequest awdlRxBaReq = {};
+    AwdlRxBaSlot awdlRxBaSlots[kIwmAwdlRxBaMaxSlots] = {};
+    uint8_t awdlRxBaTid = 0, awdlRxBaBaid = 0xff;
+    uint16_t awdlRxBaSeq = 0, awdlRxBaSsn = 0;
+    uint32_t awdlRxBaSeen = 0, awdlRxBaAnswers = 0, awdlRxBaErrors = 0, awdlRxBaResult = 0, awdlRxBaIgnored = 0;
+    uint32_t awdlBaDelbaSeen = 0, awdlBaTxDelbaSeen = 0, awdlBaRxDelbaSeen = 0;
+    bool awdlBaTxDelbaPending = false;
+    uint32_t awdlBaTxDelbaRecoveries = 0;
+    // -itlawdlrxdiag: read-only RX burst diagnostics for peer -> Mac.
+    bool awdlRxDiag = false;
+    uint32_t awdlRxDiagData = 0;
+    uint32_t awdlRxGapLt20 = 0, awdlRxGap20to100 = 0, awdlRxGap100to500 = 0,
+             awdlRxGap500to2k = 0, awdlRxGapGt2k = 0, awdlRxBursts = 0;
+    uint32_t awdlRxSnContig = 0, awdlRxSnGaps = 0, awdlRxNoBa = 0;
+    uint64_t awdlRxPrevTsf = 0;
+    uint16_t awdlRxPrevSn = 0;
+    uint8_t awdlRxPrevBaid = 0xff;
+    bool awdlRxPrevSnValid = false;
+    uint32_t awdlRxRateFlags = 0, awdlRxRateVht = 0, awdlRxRateVht2ss = 0, awdlRxRateHt = 0, awdlRxRateLegacy = 0;
+    uint32_t awdlRxMcsLast = 0, awdlRxNssLast = 0, awdlRxNssMax = 0, awdlRxBwLast = 0, awdlRxSgiLast = 0;
     uint64_t awdlBaNextTryUS = 0;
     uint32_t awdlMacIdColor = 0, awdlBaStaResult = 0;
     bool awdlBaStaApplied = false;
+    bool awdlPeerStaCreated = false, awdlAggQueueEnabled = false;
+    uint8_t awdlPeerStaAddr[6] = {};
+    uint64_t awdlPeerStaLastDataUS = 0;
+    uint64_t awdlPeerStaLastBigUS = 0;
+    bool awdlPeerStaSwitchPending = false, awdlPeerStaSwitching = false;
+    uint8_t awdlPeerStaSwitchAddr[6] = {};
+    uint8_t awdlPinCandAddr[6] = {};
+    uint32_t awdlPinCandCount = 0;
+    uint32_t awdlPeerStaSwitches = 0;
+    bool awdlPeerHwPauseEnabled = false;
+    bool awdlPeerTxPaused = false;
+    uint32_t awdlPeerTxHwPauses = 0, awdlPeerTxHwResumes = 0, awdlPeerTxHwPauseErrors = 0;
+    bool awdlBaRefillEnabled = false;
+    uint32_t awdlBaRefillKicks = 0, awdlBaRefillFrames = 0, awdlBaEmptyWithReady = 0;
+    uint8_t awdlIntCoalescing = IWM_HOST_INT_TIMEOUT_DEF;
+    uint16_t awdlBaPeerWindow = 0;
+    bool awdlBaTidChosen = false;
+    uint8_t awdlBaTidActive = 7;
+    int awdlAggQueue = IWM_FIRST_AGG_TX_QUEUE + 7;
+    uint32_t awdlAggQueueResult = 0;
     int awdlBaLastErr = 0;
+    // LLuptak PR #729 port: link-quality table + A-MPDU limit for the AWDL
+    // peer station (VHT80 2SS MCS9 SGI+LDPC first, with BA-driven rate stepping).
+    bool awdlLqEnabled = false, awdlLqArmed = false, awdlLqApplied = false;
+    bool awdlVht80Bcc = false, awdlLqStepEnabled = true, awdlLqUpdatePending = false;
+    bool awdlLqStbcEnabled = true, awdlLqStart1ss = false, awdlLqRtsEnabled = false;
+    int awdlLqStartStep = -1;
+    uint8_t awdlLqColor = 0;
+    uint8_t awdlAggFrameLimit = ItlAWDL::kIwmDefaultAggFrameLimit;
+    unsigned awdlBaMpduDensUS = 4;
+    ItlAWDL::TxBaRateStepper awdlRateStepper = {};
+    char awdlLqLastStepStats[128] = "none";
+    uint32_t awdlLqResult = 0, awdlLqSends = 0, awdlLqTopRate = 0;
+    uint32_t awdlLqBaSkippedAway = 0;
+    uint32_t awdlBaNotifTid = 0, awdlBaNotifSeqCtl = 0, awdlBaNotifScdSsn = 0;
+    uint32_t awdlBaNotifFlow = 0, awdlBaNotifTxed = 0, awdlBaNotifAcked = 0;
+    uint32_t awdlBaNotifBmLo = 0, awdlBaNotifBmHi = 0;
     ItlAWDL::PeerSchedule awdlAwSyncSched = {};
+    ItlAWDL::IwmAwSyncGate awdlAwSyncGate = {};
     uint8_t awdlAwSyncAddr[6] = {};
+    uint8_t awdlAwSyncPendingAddr[6] = {};
+    bool awdlAwSyncLastDataValid = false;
+    uint8_t awdlAwSyncLastDataAddr[6] = {};
+    uint8_t awdlAwSyncLastDataSeq[16] = {};
+    uint8_t awdlAwSyncLastDataPresent = 0;
+    uint32_t awdlAwSyncPendingCount = 0, awdlAwSyncIgnored = 0;
     uint64_t awdlAwSyncHeardUS = 0;
+    uint64_t awdlDataPeerPinnedUS = 0;
     uint64_t awdlBigTxUS = 0;
     uint64_t awdlBigRxUS = 0;
     uint32_t awdlAwSyncSent = 0, awdlAwSyncDefer = 0, awdlAwSyncUnknown = 0;
     uint32_t awdlAwSyncLate = 0, awdlAwSyncReset = 0;
+    bool awdlElectionEnabled = false;
+    bool awdlUmiEnabled = false;
+    ItlAWDL::Election awdlElection = {};
+    ItlAWDL::ElectionResult awdlElectionNow = {};
+    uint64_t awdlElectionRunUS = 0;
+    uint32_t awdlElectionLastMacChoiceVer = 0;
+    uint32_t awdlElectionChanges = 0;
+    uint32_t awdlElectionMacOSUsed = 0;
+    uint32_t awdlElectionMacOSFallback = 0;
+    uint32_t awdlElectionClocked = 0;
+    uint32_t awdlElectionPinned = 0;
+    volatile uint32_t awdlElectSnapVer = 0;
+    IwmElectionSnapshot awdlElectSnap = {};
+    ItlAWDL::IwmSyncScheduler awdlSyncSched = {};
+    uint32_t awdlSyncAwAligned = 0;
+    uint32_t awdlSyncFallback = 0;
+    bool awdlUmiInFlight = false;
+    int awdlUmiInFlightSlot = -1;
+    uint8_t awdlUmiInFlightPeer[6] = {};
+    uint32_t awdlUmiSubmitted = 0, awdlUmiAcked = 0, awdlUmiFailed = 0, awdlUmiSubmitFailed = 0;
     uint8_t awdlRocTxChannel;
     uint8_t awdlRocChannel, awdlRocMask, awdlRocHostMask, awdlRocHostListenMask;
     uint8_t awdlRocListenMask, awdlRocPlanRequestedMask;
@@ -648,14 +855,11 @@ private:
     unsigned awdlEpoch, awdlAdds, awdlRemoves, awdlFaults, awdlRecovers = 0;
     unsigned awdlStaleScanClears = 0;
     uint64_t awdlScanBlockedSince = 0;
-    uint64_t awdlLastScanEndUS = 0;
+    // -itlawdlunassoc: start of the real firmware scan currently running while
+    // standing alone; 0 when none is. A scan whose completion never arrives
+    // (leaving IWM_FLAG_SCANNING set) is cleared 8 s later by
+    // iwm_newstate_task() or the AWDL tick.
     uint64_t awdlScanHeldUS = 0;
-    bool awdlScanTriggerPending = false;
-    uint64_t awdlScanTriggerAtUS = 0;
-    // Set by iwm_awdl_tick() when it explicitly wants a real firmware scan; it
-    // overrides the iwm_scan() hold-back so the periodic Wi-Fi discovery scan
-    // still runs even though the last scan was recent.
-    bool awdlRealScanRequested = false;
     // Stall recovery rebuilds the context when completions go quiet. l3qua reports
     // that it breaks AirDrop on the AC 9461 and that disabling it restores transfers,
     // so it is off by default and enabled only by -itlawdliwmstallrec.
@@ -663,9 +867,13 @@ private:
     // TXOP bursting: with edca_txop = 0 every MPDU pays a fresh backoff/SIFS
     // round, which is why one 1500 B frame costs ~813 us at 54 Mbps. A non-zero
     // TXOP lets the firmware keep the medium across several frames.
-    unsigned awdlDataSeq = 0;
+    unsigned awdlDataSeq = 0, awdlBaSeq = 0, awdlBaStartSeq = 0;
     bool awdlTxVo = false;
     unsigned awdlTxopUS = 0;
+    // -itlwaggvo: put the AWDL aggregate queue (TID0/7 on the peer station) in
+    // the VO FIFO instead of BE, so the aggregated stream sits on the high
+    // priority AC rather than behind best-effort traffic.
+    bool awdlAggVo = false;
     // 隔离实验：在已验证成功的 AWDL LISTENER 上下文上，仅把 mac_type 换成 GO。
     bool apGoProbe2 = false, apGo2Done = false;
     int apGo2Err = 0, apGo2Reset = 0;
