@@ -78,6 +78,8 @@ extern void itlAWDLTrafficRegistrationClear();
 extern bool itlAWDLSetLowLatency(const uint8_t *params, size_t length);
 extern void itlAWDLLowLatencyClear();
 extern bool itlAWDLIwmUmiEnabled();
+extern bool itlAWDLIwmVht80Active();
+extern void itlAWDLIwmSyncNotify(bool enabled);
 static bool itlAWDLUmiOn()
 {
     static int cached = -1;
@@ -1664,7 +1666,7 @@ static bool itlAWDLIwm80Class()
         const bool off = PE_parse_boot_argn("-itlawdlno80cls", &dummy, sizeof(dummy));
         cached = (on && !off) ? 1 : 0;
     }
-    return cached == 1;
+    return cached == 1 && itlAWDLIwmVht80Active();
 }
 
 bool ItlAWDLInterface::copyMasterIndication(uint8_t *output, size_t capacity, size_t *written,
@@ -1735,7 +1737,8 @@ IOReturn ItlAWDLInterface::setAWDL_SYNC_ENABLED(apple80211_awdl_sync_enabled *da
     }
     if (result == kIOReturnSuccess && nativeState.accept) {
         setProperty("ItlwmAWDLSyncEnabledRequested", data->enabled, 32);
-        itlAWDLSyncOn = data->enabled ? 1 : 0;
+        __atomic_store_n(&itlAWDLSyncOn, data->enabled ? 1U : 0U, __ATOMIC_RELEASE);
+        itlAWDLIwmSyncNotify(data->enabled != 0);
         if (!data->enabled) {
             itlAWDLTrafficRegistrationClear();
             itlAWDLLowLatencyClear();

@@ -61,6 +61,15 @@ bool itlAWDLIwmUmiEnabled()
 {
     return false;
 }
+
+bool itlAWDLIwmVht80Active()
+{
+    return false;
+}
+
+void itlAWDLIwmSyncNotify(bool)
+{
+}
 #endif
 
 #define super ItlHalService
@@ -320,6 +329,37 @@ attach(IOPCIDevice *device)
             awdlStandaloneEnabled = awdlEnabled &&
                 (awdlFullPreset || PE_parse_boot_argn("-itlawdlunassoc", &argument, sizeof(argument))) &&
                 !PE_parse_boot_argn("-itlawdlnounassoc", &argument, sizeof(argument));
+            /* Dual-PHY AWDL (-itlawdliwmmulti): keep the station on phyctxt[0]
+             * (any AP channel, e.g. ch 48) and bind the AWDL listener to its own
+             * phyctxt[1] on an AWDL social channel (149/44/6) using firmware
+             * DYNAMIC_QUOTA (aligned with hal_iwx -itlawdlcoexmulti).
+             * -itlawdliwmmulti20 forces 20 MHz on phyctxt[1]. */
+            awdlMultiEnabled = awdlEnabled && !awdlRocEnabled &&
+                PE_parse_boot_argn("-itlawdliwmmulti", &argument, sizeof(argument));
+            awdlMultiForce20 = awdlMultiEnabled &&
+                PE_parse_boot_argn("-itlawdliwmmulti20", &argument, sizeof(argument));
+            awdlMultiActive = false;
+            awdlMultiWidth = 0;
+            awdlMultiPhyWidth = -1;
+            awdlPhyBuildingId = -1;
+            awdlMultiPhyResult = 0;
+            awdlMultiPhyUncertainGen = -1;
+            awdlMultiWide80FailedGen = -1;
+            awdlMultiBindFailedGen = -1;
+            awdlMultiState = awdlMultiEnabled
+                ? (isset(com.sc_enabled_capa, IWM_UCODE_TLV_CAPA_DYNAMIC_QUOTA)
+                    ? "waiting" : "no-dynamic-quota")
+                : "off";
+            awdlMultiAdds = awdlMultiFallbacks = 0;
+            awdlHonorOff = awdlEnabled && !awdlRocEnabled &&
+                !PE_parse_boot_argn("-itlawdliwmnooff", &argument, sizeof(argument));
+            awdlMultiOffParked = false;
+            awdlMultiLinkSettled = false;
+            awdlMultiLinkChan = 0;
+            awdlMultiLinkGen = -1;
+            awdlMultiLinkSeenUS = 0;
+            awdlMultiOffSinceUS = 0;
+            awdlMultiOffRemoves = awdlMultiOffWakes = awdlOffSyncSkips = 0;
             /* TXOP 突发：boot-arg 写 itlwtxop=<微秒>（不带前导 '-'）给 EDCA 填 txop，
              * -itlawdliwmvo 把数据放 VO。XNU 的 PE_parse_boot_argn 对以 '-' 开头的
              * 参数一律当布尔开关，值恒为 1，带值参数必须无 '-'。 */
@@ -399,6 +439,8 @@ attach(IOPCIDevice *device)
                 (uint32_t)(isset(com.sc_enabled_capa, IWM_UCODE_TLV_CAPA_ULTRA_HB_CHANNELS) ? 1 : 0), 32);
             getController()->setProperty("ITLAWDLAPCapBoundCDB",
                 (uint32_t)(isset(com.sc_enabled_capa, IWM_UCODE_TLV_CAPA_BINDING_CDB_SUPPORT) ? 1 : 0), 32);
+            getController()->setProperty("ITLAWDLAPCapDynQuota",
+                (uint32_t)(isset(com.sc_enabled_capa, IWM_UCODE_TLV_CAPA_DYNAMIC_QUOTA) ? 1 : 0), 32);
             iwm_awdl_publish();
             // Standalone mode must start ticking at attach time: when the interface
             // comes up without a network there is no newstate transition to arm it,
@@ -643,6 +685,30 @@ bool itlAWDLIwmUmiEnabled()
     const ItlIwm *iwm = __atomic_load_n(&g_iwmAwdl, __ATOMIC_ACQUIRE);
     return iwm ? iwm->iwmAwdlUmiActive() : false;
 }
+
+bool itlAWDLIwmVht80Active()
+{
+    const ItlIwm *iwm = __atomic_load_n(&g_iwmAwdl, __ATOMIC_ACQUIRE);
+    return iwm ? iwm->iwmAwdlVht80Active() : true;
+}
+
+void ItlIwm::iwmAwdlWakeFromSync()
+{
+    if (!awdlEnabled || !awdlHonorOff || dmaDetaching || awdlBlocked ||
+        (com.sc_flags & IWM_FLAG_SHUTDOWN) || !com.sc_nswq)
+        return;
+    if (__atomic_load_n(&awdlMultiOffParked, __ATOMIC_ACQUIRE))
+        task_add(com.sc_nswq, &awdlTask);
+}
+
+void itlAWDLIwmSyncNotify(bool enabled)
+{
+    if (!enabled)
+        return;
+    ItlIwm *iwm = __atomic_load_n(&g_iwmAwdl, __ATOMIC_ACQUIRE);
+    if (iwm)
+        iwm->iwmAwdlWakeFromSync();
+}
 #endif
 
 void ItlIwm::iwm_awdl_publish()
@@ -653,6 +719,18 @@ void ItlIwm::iwm_awdl_publish()
     controller->setProperty("ITLAWDLCoexStandaloneBound", awdlStandaloneBound);
     controller->setProperty("ITLAWDLCoexStandaloneChannel", uint32_t(awdlStandaloneChannel), 32);
     controller->setProperty("ITLAWDLCoexStandalonePhyResult", uint32_t(awdlStandalonePhyResult), 32);
+    controller->setProperty("ITLAWDLCoexMultiEnabled", awdlMultiEnabled);
+    controller->setProperty("ITLAWDLCoexMultiActive", awdlMultiActive);
+    controller->setProperty("ITLAWDLCoexMultiWidth", uint32_t(awdlMultiWidth), 32);
+    controller->setProperty("ITLAWDLCoexMultiState", awdlMultiState);
+    controller->setProperty("ITLAWDLCoexMultiPhyResult", uint32_t(awdlMultiPhyResult), 32);
+    controller->setProperty("ITLAWDLCoexMultiAdds", awdlMultiAdds, 32);
+    controller->setProperty("ITLAWDLCoexMultiFallbacks", awdlMultiFallbacks, 32);
+    controller->setProperty("ITLAWDLIwmHonorOff", awdlHonorOff);
+    controller->setProperty("ITLAWDLIwmSyncOn", __atomic_load_n(&itlAWDLSyncOn, __ATOMIC_ACQUIRE), 32);
+    controller->setProperty("ITLAWDLIwmOffSyncSkips", awdlOffSyncSkips, 32);
+    controller->setProperty("ITLAWDLIwmOffRemoves", awdlMultiOffRemoves, 32);
+    controller->setProperty("ITLAWDLIwmOffWakes", awdlMultiOffWakes, 32);
     controller->setProperty("ITLAWDLCoexForceMode", awdlForceMode);
     controller->setProperty("ITLAWDLCoexDeviceMatch", awdlDeviceMatch);
     controller->setProperty("ITLAWDLCoexFirmwareMatch", awdlFirmwareMatch);
@@ -986,12 +1064,13 @@ void ItlIwm::iwm_aw_sync_note(const uint8_t *frame, size_t length, unsigned chan
 // Returns true when the caller should hold the frame: the peer is known, its
 // schedule is fresh, and we are outside its window. Anything unknown lets the
 // frame go out exactly as it does today, so this can never be worse than blind.
-bool ItlIwm::iwm_aw_sync_wait(uint64_t nowUS, uint64_t *waitUS, bool dozing, bool allowAwayPause)
+bool ItlIwm::iwm_aw_sync_wait(uint64_t nowUS, uint64_t *waitUS, bool dozing, bool allowAwayPause,
+                              uint64_t maxAwayWaitUS)
 {
     if (!awdlAwSyncEnabled || !waitUS)
         return false;
     const bool held = awdlAwSyncGate.shouldWait(awdlAwSyncSched, nowUS, waitUS,
-        dozing, allowAwayPause);
+        dozing, allowAwayPause, maxAwayWaitUS);
     awdlAwSyncDefer = awdlAwSyncGate.defer;
     awdlAwSyncLate = awdlAwSyncGate.late;
     return held;
@@ -1160,10 +1239,102 @@ bool ItlIwm::iwm_awdl_channel_listen_permitted(unsigned channel)
         !(hostFlags & IEEE80211_CHAN_DFS);
 }
 
+unsigned ItlIwm::iwm_awdl_multi_channel(unsigned associated, uint8_t *wantWidth)
+{
+    if (wantWidth)
+        *wantWidth = IWM_PHY_VHT_CHANNEL_MODE20;
+    if (!awdlMultiEnabled || awdlRocEnabled || !associated)
+        return 0;
+    if (!isset(com.sc_enabled_capa, IWM_UCODE_TLV_CAPA_DYNAMIC_QUOTA)) {
+        awdlMultiState = "no-dynamic-quota";
+        return 0;
+    }
+    if (awdlMultiPhyUncertainGen == com.sc_generation) {
+        awdlMultiState = "phy-uncertain";
+        return 0;
+    }
+    if (awdlMultiBindFailedGen == com.sc_generation) {
+        awdlMultiState = "bind-failed";
+        return 0;
+    }
+    static const unsigned candidates[] = {149, 44, 6};
+    unsigned picked = 0;
+    for (unsigned i = 0; i < nitems(candidates); ++i) {
+        const unsigned ch = candidates[i];
+        if (ch < nitems(com.sc_awdl_nvm_flags) && iwm_awdl_channel_permitted(ch)) {
+            picked = ch;
+            break;
+        }
+    }
+    if (!picked) {
+        awdlMultiState = "fallback-same";
+        return 0;
+    }
+    if (picked == associated) {
+        // Station is already on the preferred AWDL social channel: share its PHY.
+        awdlMultiState = "same-as-station";
+        return 0;
+    }
+    if (wantWidth) {
+        const bool stationIs160 = com.sc_ic.ic_bss != nullptr &&
+            com.sc_ic.ic_bss->ni_chw == IEEE80211_CHAN_WIDTH_160;
+        const bool use80 = ItlIwmAWDL::multiPickWidth80(
+            picked, associated, stationIs160,
+            awdlVht80 && awdlMimo2x2, awdlMultiForce20,
+            awdlMultiWide80FailedGen == com.sc_generation);
+        *wantWidth = use80 ? IWM_PHY_VHT_CHANNEL_MODE80 : IWM_PHY_VHT_CHANNEL_MODE20;
+    }
+    return picked;
+}
+
+bool ItlIwm::iwm_awdl_multi_phy_setup(unsigned channel, uint8_t wantWidth)
+{
+    if (!channel || channel >= nitems(com.sc_ic.ic_channels))
+        return false;
+    struct ieee80211_channel *target = &com.sc_ic.ic_channels[channel];
+    if (!target->ic_freq)
+        return false;
+    struct iwm_phy_ctxt *phy = &com.sc_phyctxt[kIwmAwdlMultiPhyId];
+    struct ieee80211_channel *before = phy->channel;
+    const int gen = com.sc_generation;
+    const uint8_t chains = awdlMimo2x2 ? 2 : 1;
+
+    uint8_t width = wantWidth;
+    awdlMultiPhyWidth = int(width);
+    int err = iwm_phy_ctxt_update(&com, phy, target, chains, chains, 0);
+    awdlMultiPhyWidth = -1;
+    awdlMultiPhyResult = err;
+    if (err && width == IWM_PHY_VHT_CHANNEL_MODE80 &&
+        gen == com.sc_generation && !awdlBlocked && !dmaDetaching) {
+        awdlMultiWide80FailedGen = gen;
+        width = IWM_PHY_VHT_CHANNEL_MODE20;
+        awdlMultiPhyWidth = int(width);
+        err = iwm_phy_ctxt_update(&com, phy, target, chains, chains, 0);
+        awdlMultiPhyWidth = -1;
+        awdlMultiPhyResult = err;
+    }
+    if (gen != com.sc_generation)
+        return false;
+    if (err) {
+        phy->channel = before;
+        awdlMultiPhyUncertainGen = gen;
+        awdlMultiState = "phy-uncertain";
+        ++awdlMultiFallbacks;
+        return false;
+    }
+    awdlMultiWidth = (width == IWM_PHY_VHT_CHANNEL_MODE80) ? 80 : 20;
+    return true;
+}
+
 unsigned ItlIwm::iwm_awdl_station_channel()
 {
     const unsigned station = iwm_awdl_associated_channel();
     if (station) {
+        if (awdlMultiEnabled && !awdlRocEnabled) {
+            const unsigned multi = iwm_awdl_multi_channel(station, nullptr);
+            if (multi)
+                return multi;
+        }
         const bool permitted = iwm_awdl_channel_permitted(station);
         return ItlIwmAWDL::sharedChannel(station, station, permitted) ? station : 0;
     }
@@ -1839,6 +2010,12 @@ int ItlIwm::iwm_awdl_binding(bool add)
         primary = listenerMac;
         second = IWM_FW_CTXT_INVALID;
         action = add ? IWM_FW_CTXT_ACTION_ADD : IWM_FW_CTXT_ACTION_REMOVE;
+    } else if (awdlMultiActive) {
+        // Dual-PHY (-itlawdliwmmulti): own binding on sc_phyctxt[1] with only
+        // listenerMac, leaving the station's binding on sc_phyctxt[0] untouched.
+        primary = add ? listenerMac : IWM_FW_CTXT_INVALID;
+        second = IWM_FW_CTXT_INVALID;
+        action = add ? IWM_FW_CTXT_ACTION_ADD : IWM_FW_CTXT_ACTION_REMOVE;
     }
     const int result = iwm_send_binding(&com, awdlPhy, com.sc_awdl_channel == 6,
         action, primary, second, &status);
@@ -1859,6 +2036,16 @@ void ItlIwm::iwm_awdl_fault(int error, bool firmwareInterrupt, const char *reaso
         return;
     awdlBlocked = true;
     awdlStandaloneBound = false;
+    awdlMultiActive = false;
+    awdlMultiWidth = 0;
+    awdlMultiPhyWidth = -1;
+    awdlPhyBuildingId = -1;
+    __atomic_store_n(&awdlMultiOffParked, false, __ATOMIC_RELEASE);
+    awdlMultiLinkSettled = false;
+    awdlMultiLinkChan = 0;
+    awdlMultiLinkGen = -1;
+    awdlMultiLinkSeenUS = 0;
+    awdlMultiOffSinceUS = 0;
     com.sc_ic.ic_awdl_data_busy = false;
     ++awdlFaults;
     awdlLastError = error;
@@ -1881,6 +2068,16 @@ void ItlIwm::iwm_awdl_reset()
     task_del(com.sc_nswq, &awdlTask);
     awdlBusy = awdlBound = awdlMacAdded = false;
     awdlStandaloneBound = false;
+    awdlMultiActive = false;
+    awdlMultiWidth = 0;
+    awdlMultiPhyWidth = -1;
+    awdlPhyBuildingId = -1;
+    __atomic_store_n(&awdlMultiOffParked, false, __ATOMIC_RELEASE);
+    awdlMultiLinkSettled = false;
+    awdlMultiLinkChan = 0;
+    awdlMultiLinkGen = -1;
+    awdlMultiLinkSeenUS = 0;
+    awdlMultiOffSinceUS = 0;
     com.sc_ic.ic_awdl_data_busy = false;
     awdlStandalonePhyDirty = false;
     awdlStandaloneChannel = 0;
@@ -1947,6 +2144,12 @@ int ItlIwm::iwm_awdl_remove()
     ++awdlRemoves;
     awdlMacAdded = awdlBound = false;
     awdlStandaloneBound = false;
+    if (awdlMultiActive)
+        awdlMultiState = "removed";
+    awdlMultiActive = false;
+    awdlMultiWidth = 0;
+    awdlMultiPhyWidth = -1;
+    awdlPhyBuildingId = -1;
     com.sc_ic.ic_awdl_data_busy = false;
     awdlStandalonePhyDirty = false;
     com.sc_awdl_channel = 0;
@@ -1963,6 +2166,12 @@ int ItlIwm::iwm_awdl_leave()
         [](OSObject *, void *owner, void *, void *, void *) -> IOReturn {
             auto *that = static_cast<ItlIwm *>(owner);
             that->awdlReadyAt = 0;
+            __atomic_store_n(&that->awdlMultiOffParked, false, __ATOMIC_RELEASE);
+            that->awdlMultiLinkSettled = false;
+            that->awdlMultiLinkChan = 0;
+            that->awdlMultiLinkGen = -1;
+            that->awdlMultiLinkSeenUS = 0;
+            that->awdlMultiOffSinceUS = 0;
             if (that->awdlRocEnabled) {
                 ++that->awdlRocRevision;
                 that->awdlRocHome = 0;
@@ -2019,7 +2228,11 @@ void ItlIwm::iwm_awdl_tick()
         com.sc_ic.ic_awdl_data_busy = false;
     }
 #endif
+    uint8_t multiWantWidth = 0;
+    const unsigned multiChannel = (associated && awdlMultiEnabled && !awdlRocEnabled)
+        ? iwm_awdl_multi_channel(associated, &multiWantWidth) : 0;
     const unsigned channel = iwm_awdl_station_channel();
+    const bool wantMulti = multiChannel != 0 && multiChannel == channel;
     const unsigned home = awdlRocEnabled ? associated : channel;
     // WCL has a scan or join waiting for a real firmware scan: do not bind the
     // standalone listener under it (iwx holds the listener off the same way).
@@ -2060,10 +2273,72 @@ void ItlIwm::iwm_awdl_tick()
         return;
     }
     if (awdlBound && (!addressReady || channel != com.sc_awdl_channel ||
+                      wantMulti != awdlMultiActive ||
                       memcmp(address, com.sc_awdl_addr, sizeof(address)))) {
         if (iwm_awdl_remove())
             return;
         awdlReadyAt = 0;
+    }
+    // Track the current associated station link so dual-PHY can park binding[1]
+    // while macOS has AWDL off (setAWDL_SYNC_ENABLED 0) and fast-wake without
+    // repeating the 5 s association settle once the link is already settled.
+    if (!associated || associated != awdlMultiLinkChan || com.sc_generation != awdlMultiLinkGen) {
+        awdlMultiLinkChan = associated;
+        awdlMultiLinkGen = com.sc_generation;
+        awdlMultiLinkSeenUS = associated ? now : 0;
+        awdlMultiLinkSettled = false;
+        awdlMultiOffSinceUS = 0;
+        __atomic_store_n(&awdlMultiOffParked, false, __ATOMIC_RELEASE);
+    }
+    const bool syncOn = __atomic_load_n(&itlAWDLSyncOn, __ATOMIC_ACQUIRE) != 0;
+    const bool multiDataRecent =
+        (awdlTxEnabled && awdlTx.lastData && now >= awdlTx.lastData &&
+         now - awdlTx.lastData < ItlIwmAWDL::multiOffGraceUS) ||
+        (awdlBigTxUS && now >= awdlBigTxUS && now - awdlBigTxUS < ItlIwmAWDL::multiOffGraceUS) ||
+        (awdlBigRxUS && now >= awdlBigRxUS && now - awdlBigRxUS < ItlIwmAWDL::multiOffGraceUS);
+    if (!awdlHonorOff || !wantMulti || syncOn) {
+        awdlMultiOffSinceUS = 0;
+        if (__atomic_load_n(&awdlMultiOffParked, __ATOMIC_ACQUIRE)) {
+            __atomic_store_n(&awdlMultiOffParked, false, __ATOMIC_RELEASE);
+            if (wantMulti && syncOn && addressReady) {
+                ++awdlMultiOffWakes;
+                awdlMultiState = "waking";
+                const bool settled = awdlMultiLinkSettled ||
+                    (awdlMultiLinkSeenUS && now >= awdlMultiLinkSeenUS &&
+                     now - awdlMultiLinkSeenUS >= ItlIwmAWDL::settleUS);
+                awdlCandidateChannel = channel;
+                IEEE80211_ADDR_COPY(awdlCandidateAddr, address);
+                awdlReadyAt = settled
+                    ? (now ? now : 1)
+                    : (awdlMultiLinkSeenUS ? awdlMultiLinkSeenUS + ItlIwmAWDL::settleUS
+                                           : now + ItlIwmAWDL::settleUS);
+            }
+        }
+    } else {
+        if (multiDataRecent || !awdlMultiOffSinceUS)
+            awdlMultiOffSinceUS = now;
+        const auto offAction = ItlIwmAWDL::multiOffDecision(
+            awdlHonorOff, wantMulti, syncOn, awdlBound, multiDataRecent,
+            now, awdlMultiOffSinceUS);
+        if (offAction == ItlIwmAWDL::MultiOffAction::Park) {
+            bool justParked = !__atomic_load_n(&awdlMultiOffParked, __ATOMIC_ACQUIRE);
+            if (awdlBound) {
+                if (iwm_awdl_remove())
+                    return;
+                ++awdlMultiOffRemoves;
+                justParked = true;
+            }
+            awdlReadyAt = 0;
+            awdlStage = "awdl-off";
+            awdlMultiState = "awdl-off";
+            __atomic_store_n(&awdlMultiOffParked, true, __ATOMIC_RELEASE);
+            if (justParked || now >= awdlPublishAt) {
+                awdlPublishAt = now + 1000000;
+                iwm_awdl_publish();
+            }
+            iwm_awdl_arm(250);
+            return;
+        }
     }
     // A scan moves the radio off the standalone channel. Re-assert phyctxt[0]
     // on the AWDL channel once the scan is over so the listener is back on it.
@@ -2170,6 +2445,9 @@ void ItlIwm::iwm_awdl_tick()
             }
         }
         if (canBind && (!standalone || standaloneChan)) {
+            const unsigned epoch = awdlEpoch;
+            auto live = [&] { return epoch == awdlEpoch && !awdlBlocked && !dmaDetaching; };
+            bool bindingMulti = false;
             if (standalone) {
                 // No station MAC exists: put the idle station PHY on the AWDL
                 // channel and bind only the listener MAC to it.
@@ -2201,6 +2479,8 @@ void ItlIwm::iwm_awdl_tick()
                 awdlStationMac = IWM_FW_CTXT_INVALID;
                 awdlPhy = IWM_FW_CMD_ID_AND_COLOR(com.sc_phyctxt[0].id, com.sc_phyctxt[0].color);
                 awdlStandaloneBound = true;
+                awdlMultiActive = false;
+                awdlMultiWidth = 0;
             } else {
                 const auto *bss = reinterpret_cast<const iwm_node *>(com.sc_ic.ic_bss);
                 awdlStationMac = IWM_FW_CMD_ID_AND_COLOR(bss->in_id, bss->in_color);
@@ -2208,14 +2488,36 @@ void ItlIwm::iwm_awdl_tick()
                     iwm_awdl_fault(EINVAL);
                     return;
                 }
-                awdlPhy = IWM_FW_CMD_ID_AND_COLOR(bss->in_phyctxt->id, bss->in_phyctxt->color);
                 awdlStandaloneBound = false;
+                if (wantMulti) {
+                    awdlBusy = true;
+                    const bool phyOk = iwm_awdl_multi_phy_setup(channel, multiWantWidth);
+                    if (!live())
+                        return;
+                    if (!phyOk) {
+                        // Secondary PHY update failed: fall back to shared-PHY
+                        // on the station channel on the next tick without faulting.
+                        awdlBusy = false;
+                        awdlMultiActive = false;
+                        awdlMultiWidth = 0;
+                        awdlReadyAt = 0;
+                        iwm_awdl_arm(1);
+                        return;
+                    }
+                    awdlPhy = IWM_FW_CMD_ID_AND_COLOR(
+                        com.sc_phyctxt[kIwmAwdlMultiPhyId].id,
+                        com.sc_phyctxt[kIwmAwdlMultiPhyId].color);
+                    awdlMultiActive = true;
+                    bindingMulti = true;
+                } else {
+                    awdlPhy = IWM_FW_CMD_ID_AND_COLOR(bss->in_phyctxt->id, bss->in_phyctxt->color);
+                    awdlMultiActive = false;
+                    awdlMultiWidth = 0;
+                }
             }
             IEEE80211_ADDR_COPY(com.sc_awdl_addr, address);
             com.sc_awdl_channel = channel;
             awdlBusy = true;
-            const unsigned epoch = awdlEpoch;
-            auto live = [&] { return epoch == awdlEpoch && !awdlBlocked && !dmaDetaching; };
             int result = awdlMacResult = iwm_awdl_mac(IWM_FW_CTXT_ACTION_ADD);
             if (!live())
                 return;
@@ -2225,6 +2527,28 @@ void ItlIwm::iwm_awdl_tick()
             }
             if (!live())
                 return;
+            if (result && bindingMulti && awdlMacAdded) {
+                // Binding on phyctxt[1] was rejected: roll back the listener MAC
+                // cleanly and fall back to shared-PHY instead of resetting Wi-Fi.
+                const int undoErr = iwm_awdl_mac(IWM_FW_CTXT_ACTION_REMOVE);
+                if (!live())
+                    return;
+                awdlBusy = false;
+                if (!undoErr) {
+                    awdlMacAdded = false;
+                    awdlMultiActive = false;
+                    awdlMultiWidth = 0;
+                    awdlMultiBindFailedGen = com.sc_generation;
+                    awdlMultiState = "bind-failed";
+                    ++awdlMultiFallbacks;
+                    awdlReadyAt = 0;
+                    com.sc_awdl_channel = 0;
+                    iwm_awdl_arm(1);
+                    return;
+                }
+                iwm_awdl_fault(result);
+                return;
+            }
             if (!result && awdlTxEnabled)
                 result = awdlTxResult = iwm_awdl_tx_setup(&com, listenerMac);
             if (!live())
@@ -2236,9 +2560,16 @@ void ItlIwm::iwm_awdl_tick()
             }
             awdlBound = true;
             ++awdlAdds;
+            if (awdlMultiActive) {
+                ++awdlMultiAdds;
+                awdlMultiState = "own-channel";
+                awdlMultiLinkSettled = true;
+            }
             awdlStage = standalone
                 ? (awdlTxEnabled ? "standalone-tx-rx" : "standalone-rx")
-                : (awdlTxEnabled ? "shared-phy-tx-rx" : "shared-phy-rx");
+                : (awdlMultiActive
+                    ? (awdlTxEnabled ? "multi-phy-tx-rx" : "multi-phy-rx")
+                    : (awdlTxEnabled ? "shared-phy-tx-rx" : "shared-phy-rx"));
         }
     }
     if (awdlTxEnabled && iwm_awdl_active(&com)) {

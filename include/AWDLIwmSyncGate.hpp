@@ -29,6 +29,9 @@ struct IwmAwSyncGate {
     static constexpr uint64_t kAwWindowUS = 4000;
     static constexpr uint64_t kDozeMaxWaitUS = 18000;
     static constexpr uint64_t kAwayMaxWaitUS = 75000;
+    // Extended Away ceiling for non-social shared-PHY channels (e.g. ch 48) where
+    // the peer spends 4-6 consecutive slots (262-393 ms) on ch 149 before returning.
+    static constexpr uint64_t kMultiSlotAwayMaxWaitUS = kPeerPauseCeilingUS;
     static constexpr uint64_t kAwayBaGraceUS = 15000;
     // Stop feeding new frames to the aggregate queue 10 ms before an explicit
     // foreign-channel slot (e.g. ch 6) so in-flight A-MPDUs drain naturally
@@ -137,17 +140,20 @@ struct IwmAwSyncGate {
         return ahead;
     }
 
-    static uint64_t foreignPauseLimitUS(const PeerSchedule &sched, uint64_t nowUS) {
+    static uint64_t foreignPauseLimitUS(const PeerSchedule &sched, uint64_t nowUS,
+                                        uint64_t maxWaitUS = kAwayMaxWaitUS) {
         const uint64_t untilEnd = usUntilForeignAwayEnds(sched, nowUS);
         if (untilEnd == 0)
             return 0;
         const uint64_t limit = untilEnd + 2000;
-        return limit > kAwayMaxWaitUS ? kAwayMaxWaitUS : limit;
+        const uint64_t ceiling = maxWaitUS ? maxWaitUS : kAwayMaxWaitUS;
+        return limit > ceiling ? ceiling : limit;
     }
 
     // Returns true when the caller should hold TX on this tick.
     bool shouldWait(const PeerSchedule &sched, uint64_t nowUS, uint64_t *waitUS,
-                    bool dozing, bool allowAwayPause = false) {
+                    bool dozing, bool allowAwayPause = false,
+                    uint64_t maxAwayWaitUS = kAwayMaxWaitUS) {
         if (!waitUS)
             return false;
         if (!sched.known() || !sched.fresh(nowUS) || !sched.eawUS) {
@@ -186,7 +192,7 @@ struct IwmAwSyncGate {
             return false;
         }
         if (!awayActive) {
-            const uint64_t limit = foreignPauseLimitUS(sched, nowUS);
+            const uint64_t limit = foreignPauseLimitUS(sched, nowUS, maxAwayWaitUS);
             if (limit == 0)
                 return false;
             awayActive = true;

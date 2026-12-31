@@ -208,14 +208,21 @@ iwm_phy_ctxt_cmd_data(struct iwm_softc *sc, struct iwm_phy_context_cmd *cmd,
         IWM_PHY_BAND_24 : IWM_PHY_BAND_5;
     cmd->ci.channel = ieee80211_chan2ieee(ic, chan);
     uint8_t width = iwm_get_channel_width(ic, chan);
+    uint8_t ctrlPos = 0;
+    bool ctrlPosSet = false;
 #if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
-    if (awdlStandaloneEnabled && !iwm_awdl_associated_channel() &&
+    if (awdlMultiEnabled && awdlPhyBuildingId == kIwmAwdlMultiPhyId && awdlMultiPhyWidth >= 0) {
+        width = uint8_t(awdlMultiPhyWidth);
+        ctrlPos = uint8_t(ItlIwmAWDL::multiCtrlPos(
+            ieee80211_chan2ieee(ic, chan), width == IWM_PHY_VHT_CHANNEL_MODE80));
+        ctrlPosSet = true;
+    } else if (awdlStandaloneEnabled && !iwm_awdl_associated_channel() &&
         awdlVht80 && awdlMimo2x2 && chan &&
         ieee80211_chan2ieee(ic, chan) == 149)
         width = IWM_PHY_VHT_CHANNEL_MODE80;
 #endif
     cmd->ci.width = width;
-    cmd->ci.ctrl_pos = iwm_get_ctrl_pos(ic, chan, width);
+    cmd->ci.ctrl_pos = ctrlPosSet ? ctrlPos : iwm_get_ctrl_pos(ic, chan, width);
 
     /* Set rx the chains */
     idle_cnt = chains_static;
@@ -251,14 +258,21 @@ iwm_phy_ctxt_cmd_uhb(struct iwm_softc *sc, struct iwm_phy_ctxt *ctxt,
     IWM_PHY_BAND_24 : IWM_PHY_BAND_5;
     cmd.ci.channel = htole32(ieee80211_chan2ieee(ic, chan));
     uint8_t width = iwm_get_channel_width(ic, chan);
+    uint8_t ctrlPos = 0;
+    bool ctrlPosSet = false;
 #if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
-    if (awdlStandaloneEnabled && !iwm_awdl_associated_channel() &&
+    if (awdlMultiEnabled && awdlPhyBuildingId == kIwmAwdlMultiPhyId && awdlMultiPhyWidth >= 0) {
+        width = uint8_t(awdlMultiPhyWidth);
+        ctrlPos = uint8_t(ItlIwmAWDL::multiCtrlPos(
+            ieee80211_chan2ieee(ic, chan), width == IWM_PHY_VHT_CHANNEL_MODE80));
+        ctrlPosSet = true;
+    } else if (awdlStandaloneEnabled && !iwm_awdl_associated_channel() &&
         awdlVht80 && awdlMimo2x2 && chan &&
         ieee80211_chan2ieee(ic, chan) == 149)
         width = IWM_PHY_VHT_CHANNEL_MODE80;
 #endif
     cmd.ci.width = width;
-    cmd.ci.ctrl_pos = iwm_get_ctrl_pos(ic, chan, width);
+    cmd.ci.ctrl_pos = ctrlPosSet ? ctrlPos : iwm_get_ctrl_pos(ic, chan, width);
     
     idle_cnt = chains_static;
     active_cnt = chains_dynamic;
@@ -287,14 +301,28 @@ iwm_phy_ctxt_cmd(struct iwm_softc *sc, struct iwm_phy_ctxt *ctxt,
      * To keep things simple we use a separate function to handle the larger
      * variant of the phy context command.
      */
-    if (isset(sc->sc_enabled_capa, IWM_UCODE_TLV_CAPA_ULTRA_HB_CHANNELS))
-        return iwm_phy_ctxt_cmd_uhb(sc, ctxt, chains_static,
-                                    chains_dynamic, action, apply_time);
+    if (isset(sc->sc_enabled_capa, IWM_UCODE_TLV_CAPA_ULTRA_HB_CHANNELS)) {
+#if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
+        awdlPhyBuildingId = ctxt ? int(ctxt->id) : -1;
+#endif
+        const int err = iwm_phy_ctxt_cmd_uhb(sc, ctxt, chains_static,
+                                             chains_dynamic, action, apply_time);
+#if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
+        awdlPhyBuildingId = -1;
+#endif
+        return err;
+    }
 
+#if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
+    awdlPhyBuildingId = ctxt ? int(ctxt->id) : -1;
+#endif
     iwm_phy_ctxt_cmd_hdr(sc, ctxt, &cmd, action, apply_time);
 
     iwm_phy_ctxt_cmd_data(sc, &cmd, ctxt->channel,
         chains_static, chains_dynamic);
+#if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
+    awdlPhyBuildingId = -1;
+#endif
 
     return iwm_send_cmd_pdu(sc, IWM_PHY_CONTEXT_CMD, 0,
         sizeof(struct iwm_phy_context_cmd), &cmd);

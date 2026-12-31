@@ -63,8 +63,25 @@ struct IwmSyncScheduler {
         return true;
     }
 
+    // Build a 16-bit active sync slot mask from a peer's 16-entry channel sequence,
+    // selecting every EAW slot where the peer is explicitly on `ourChannel`.
+    // Returns 0 when the peer has no explicit slots on `ourChannel` (caller falls
+    // back to kActiveSlotMask).
+    static uint16_t buildPresentSlotMask(const uint8_t channels[16], uint8_t ourChannel,
+                                         uint8_t entryOffset = 0) {
+        if (!channels || !ourChannel)
+            return 0;
+        uint16_t mask = 0;
+        for (unsigned slot = 0; slot < 16; ++slot) {
+            if (channels[(slot + entryOffset) & 15u] == ourChannel)
+                mask |= static_cast<uint16_t>(1u << slot);
+        }
+        return mask;
+    }
+
     IwmSyncDecision decide(uint64_t nowUS, bool dataActive, bool umiPending,
-                           const Clock &clock, bool clockValid, bool isMaster) const {
+                           const Clock &clock, bool clockValid, bool isMaster,
+                           uint16_t activeMaskOverride = 0) const {
         if (lastSyncUS != 0 && nowUS < lastSyncUS)
             return IwmSyncDecision{IwmSyncReason::None, false, 0};
 
@@ -82,7 +99,8 @@ struct IwmSyncScheduler {
 
         // Priority 2: Clocked AW0-aligned broadcast sync.
         if (clocked) {
-            const uint16_t mask = dataActive ? kActiveSlotMask : kIdleSlotMask;
+            const uint16_t activeMask = activeMaskOverride ? activeMaskOverride : kActiveSlotMask;
+            const uint16_t mask = dataActive ? activeMask : kIdleSlotMask;
             const bool slotSelected = (mask & (1u << slot)) != 0;
             const bool slotNew = !hasLastSlot || eawTotal != lastSlotKey;
             const uint64_t minIntoEaw = (dataActive && slot == 9) ? kSlot9GuardUS : 0ULL;

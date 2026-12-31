@@ -6,7 +6,8 @@ namespace {
 
 // Build a PeerSchedule anchored at `anchorTimeUS` (start of EAW 0) with the
 // given 16-entry channel sequence and `assumeZero = true`.
-ItlAWDL::PeerSchedule makeSchedule(const uint8_t seq[16], uint64_t anchorTimeUS) {
+ItlAWDL::PeerSchedule makeSchedule(const uint8_t seq[16], uint64_t anchorTimeUS,
+                                   uint8_t ourChannel = 149) {
     ItlAWDL::PeerSchedule s{};
     s.assumeZero = true;
     s.reset();
@@ -17,7 +18,7 @@ ItlAWDL::PeerSchedule makeSchedule(const uint8_t seq[16], uint64_t anchorTimeUS)
     info.presenceMode = 4;
     for (unsigned k = 0; k < 16; ++k)
         info.channels[k] = seq[k];
-    s.note(info, anchorTimeUS, 149);
+    s.note(info, anchorTimeUS, ourChannel);
     assert(s.known());
     assert(s.eawUS == 65536);
     assert(s.awUS() == 16384);
@@ -251,6 +252,36 @@ void testForeignDrainAndSetupAwayPause() {
     assert(gate.awayPauses == 1);
 }
 
+void testNonSocialChannelExtendedAwayCeiling() {
+    using namespace ItlAWDL;
+    // Shared-PHY fallback on ch 48: iPhone 17 Data + Infra Idle spends 6 slots
+    // (393 ms) on ch 149, then returns to ch 48 at slots 6-7 and 14-15.
+    const uint8_t seq[16] = {
+        149, 149, 149, 149, 149, 149, 48, 48,
+        6, 149, 149, 149, 149, 149, 48, 48
+    };
+    const uint64_t t0 = 7000000ULL;
+    PeerSchedule sched = makeSchedule(seq, t0, 48);
+    assert(sched.presentEntries() == 4);
+    IwmAwSyncGate gate{};
+    uint64_t waitUS = 0;
+
+    // Cross the entire 6-slot ch 149 run (393.2 ms + 1 ms resume margin) using
+    // kMultiSlotAwayMaxWaitUS (450 ms) without forcing premature release.
+    const uint64_t runEnd = t0 + 6ULL * 65536ULL + kPeerResumeLateUS;
+    for (uint64_t t = t0 + 1000; t < runEnd; t += 4000) {
+        assert(gate.shouldWait(sched, t, &waitUS, false, true,
+                               IwmAwSyncGate::kMultiSlotAwayMaxWaitUS));
+        assert(waitUS > 0 && waitUS <= IwmAwSyncGate::kMultiSlotAwayMaxWaitUS);
+    }
+    assert(gate.awayPauses == 1 && gate.awayForced == 0);
+
+    // Opens immediately once slot 6 (ch 48) begins after the resume margin.
+    assert(!gate.shouldWait(sched, runEnd + 500, &waitUS, false, true,
+                            IwmAwSyncGate::kMultiSlotAwayMaxWaitUS));
+    assert(!gate.awayActive && !gate.awayExhausted);
+}
+
 } // namespace
 
 int main() {
@@ -260,6 +291,7 @@ int main() {
     testRxAndNonBulkNeverPauseAndBulkDetector();
     testDoze18msCapAnd4msWindow();
     testForeignDrainAndSetupAwayPause();
+    testNonSocialChannelExtendedAwayCeiling();
     std::puts("awdl_iwm_sync_gate: passed");
     return 0;
 }

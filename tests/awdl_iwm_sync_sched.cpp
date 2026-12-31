@@ -277,6 +277,45 @@ void testActiveOverdueFallbackWhenAw0Skipped() {
     assert(d.reason == IwmSyncReason::AwSlot && d.slot == 10);
 }
 
+void testPeerPresentSlotMaskOverrideOnNonSocialChannel() {
+    using namespace ItlAWDL;
+    const uint8_t seq[16] = {
+        149, 149, 149, 149, 149, 149, 48, 48,
+        6, 149, 149, 149, 149, 149, 48, 48
+    };
+    const uint16_t mask = IwmSyncScheduler::buildPresentSlotMask(seq, 48, 0);
+    assert(mask == ((1u << 6) | (1u << 7) | (1u << 14) | (1u << 15)));
+
+    // Idle sequence with zero ch 48 entries returns 0 so caller falls back to default.
+    const uint8_t idleSeq[16] = {
+        149, 149, 149, 0, 0, 0, 0, 0,
+        6, 149, 149, 0, 0, 0, 0, 0
+    };
+    assert(IwmSyncScheduler::buildPresentSlotMask(idleSeq, 48, 0) == 0);
+
+    // With override active, AwSlot fires only on slots 6, 7, 14, 15 (not slot 0).
+    IwmSyncScheduler sched;
+    sched.reset();
+    const Clock clock = ownClock();
+    const uint64_t baseUS = 16ULL * IwmSyncScheduler::kEawUS;
+    // Prime lastSyncUS right before slot 0 so overdue fallback doesn't fire at slot 0.
+    IwmSyncDecision prime{IwmSyncReason::Fallback, false, 15};
+    sched.noteSent(baseUS - 10000ULL, prime, clock, true);
+
+    IwmSyncDecision d = sched.decide(baseUS, true, false, clock, true, false, mask);
+    assert(d.reason == IwmSyncReason::None);
+
+    const uint64_t slot6 = baseUS + 6ULL * IwmSyncScheduler::kEawUS;
+    d = sched.decide(slot6, true, false, clock, true, false, mask);
+    assert(d.reason == IwmSyncReason::AwSlot && d.slot == 6);
+    sched.noteSent(slot6, d, clock, true);
+
+    const uint64_t slot7 = baseUS + 7ULL * IwmSyncScheduler::kEawUS;
+    d = sched.decide(slot7, true, false, clock, true, false, mask);
+    assert(d.reason == IwmSyncReason::AwSlot && d.slot == 7);
+    sched.noteSent(slot7, d, clock, true);
+}
+
 } // namespace
 
 int main() {
@@ -286,6 +325,7 @@ int main() {
     testIdleMasterVsFollower();
     testUnclockedAndBackwardsTimestamp();
     testActiveOverdueFallbackWhenAw0Skipped();
+    testPeerPresentSlotMaskOverrideOnNonSocialChannel();
     std::puts("awdl_iwm_sync_sched: passed");
     return 0;
 }

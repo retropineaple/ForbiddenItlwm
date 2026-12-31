@@ -31,6 +31,13 @@ leave default behavior unchanged when disabled.
   EDCA TXOP tuning.
 - `-itlawdlelect` / `-itlawdlumi` — iwm AWDL election, clock sync, and unicast
   Master Indication delivery.
+- `-itlawdliwmmulti` / `-itlawdliwmmulti20` — dual-PHY AWDL (`sc_phyctxt[1]` on
+  a social channel `{149, 44, 6}` when associated on a non-social AP channel,
+  requiring firmware `DYNAMIC_QUOTA`; mutually exclusive with `-itlawdliwmroc`;
+  `-itlawdliwmmulti20` forces 20 MHz for A/B testing).
+- `-itlawdliwmnooff` — opt-out for on-demand `awdl-off` parking (by default,
+  dual-PHY parks `binding[1]` and suppresses idle sync frames whenever macOS
+  sets `AWDL_SYNC_ENABLED=0`, waking in 0 ms on `setAWDL_SYNC_ENABLED(1)`).
 
 ## What this changes
 
@@ -91,6 +98,27 @@ leave default behavior unchanged when disabled.
    - Wire iwm providers for AW start/end, data counters/peers
      (`AWDLIwmDataActivity.hpp`), clock/election state, and unicast MI into
      `AirportItlwmV2.cpp`.
+6. **Dual-PHY Non-Social AP Coexistence & On-Demand `awdl-off` Parking**
+   (`-itlawdliwmmulti`, `-itlawdliwmnooff`):
+   - Add `IwmAWDLPolicy.hpp` dual-PHY channel/width selection (`{149, 44, 6}`,
+     auto-downgrading to 20 MHz if the 80 MHz block overlaps the station's
+     80/160 MHz channel) and isolate `sc_phyctxt[1]` construction in `ctxt.cpp`
+     without touching `ic_bss` or `ic_channels[]`.
+   - Safe three-tier fallback: 80 MHz `PHY_CONTEXT_CMD` failure retries at
+     20 MHz; persistent `phy1` failure (`phy-uncertain`) or binding rejection
+     (`bind-failed`, rolling back `MAC REMOVE`) falls back to shared PHY
+     without disturbing `en0`; associating on ch 149 passes straight through
+     (`same-as-station`).
+   - Non-social & 160 MHz fixes: `wantVht80` recognizes dual-PHY width and
+     160 MHz station channels, `itlAWDLIwm80Class()` follows actual
+     `Vht80Active`, dual-PHY retains the follower `selfMetric` cap, and shared-
+     PHY non-social fallbacks widen Away wait (`450 ms`) and schedule PSF/MIF
+     on peer-present slots.
+   - On-demand `awdl-off` parking (`multiOffDecision()` with 2 s grace/data-
+     activity guard): parks `binding[1]` when `itlAWDLSyncOn == 0` so `en0`
+     recovers 100% airtime, suppresses idle sync frames, and triggers 0 ms
+     wake/rebuild on `setAWDL_SYNC_ENABLED(1)` via `itlAWDLIwmSyncNotify()`
+     once the station link is already settled.
 
 ## Measured results (real `awdl0` byte counters)
 
@@ -105,6 +133,7 @@ leave default behavior unchanged when disabled.
 | 2026-12-31, associated AP ch149 (`-itlawdliwmfull`, + BA refill / 128 us coal / 10 ms drain / setup gate) | Mac -> iPhone 17 | 312.8 MB | **~22.4 MB/s** (21.37 MiB/s, 14.03 s) | `Faults=0`, QUIC 0 retrans, `oneapi.resolve` 6 ms, `BaEmptyWithReady=32` (0.35%), `LqStep=1` (71%) |
 | 2026-12-31, associated AP ch149 (`-itlawdliwmfull`, + BA refill / 128 us coal / 10 ms drain / setup gate) | iPhone 17 -> Mac | 319.7 MB | **~29.8 MB/s** (28.45 MiB/s, 10.46 s) | `Faults=0`, QUIC 0 retrans, RTT 18 ms |
 | 2026-12-31, no AP, dense env (`-itlawdliwmfull`, + BA refill / 128 us coal / 10 ms drain / setup gate, 5 transfers) | Mac <-> iPhone 17 | 312.8 MB x5 | TX **16.3–19.6 MB/s** (15.5–18.7 MiB/s), RX **16.5–23.6 MB/s** (15.8–22.5 MiB/s) | 7/7 total transfers succeeded, `Faults=0`, `rapportd` TCP `rxmit=0`, `BaRefillFrames=422514`, `PeerTxHwPauses/Resumes=201/201` (`Err=0`) |
+| 2026-12-31, associated AP ch48 160 MHz (`-itlawdliwmfull -itlawdliwmmulti`, dual-PHY ch149 VHT80 + `awdl-off` parking) | Mac <-> iPhone 17 | TX 189.5 MB, RX 43.1 MB x2 | TX **22.8 MB/s** (8.30 s), passive BLE-wake RX **15.9 MB/s** (2.60 s) & **12.2 MB/s** (3.45 s) | `Faults=0`, `MultiFallbacks=0`, `MultiWidth=80`, QUIC 0 retrans, BLE wake->QUIC 1.89 s, 4x wake/park cycles; `en0` ping drops from 40.2 ms avg / 87.5 ms max (active) to **2.41 ms avg / 7.92 ms max** (`awdl-off`, 0% loss) |
 
 ## Key diagnostics (`ioreg`)
 
@@ -123,3 +152,9 @@ leave default behavior unchanged when disabled.
 - Election / Sync / Peer STA: `ITLAWDLIwmElectionPinned`,
   `ITLAWDLIwmElectionChanges`, `ITLAWDLIwmElectionMacOSUsed`,
   `ITLAWDLIwmPeerStaSwitches`, `ITLAWDLIwmAwSyncLastDataPeer`.
+- Dual-PHY / On-Demand Off: `ITLAWDLCoexMultiEnabled`,
+  `ITLAWDLCoexMultiActive`, `ITLAWDLCoexMultiWidth`, `ITLAWDLCoexMultiState`,
+  `ITLAWDLCoexMultiPhyResult`, `ITLAWDLCoexMultiAdds`,
+  `ITLAWDLCoexMultiFallbacks`, `ITLAWDLAPCapDynQuota`, `ITLAWDLIwmHonorOff`,
+  `ITLAWDLIwmSyncOn`, `ITLAWDLIwmOffSyncSkips`, `ITLAWDLIwmOffRemoves`,
+  `ITLAWDLIwmOffWakes`.

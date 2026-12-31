@@ -141,6 +141,7 @@ extern volatile int32_t itlAWDLElectionRssiFromMacOS;
 extern ItlAWDL::MacOSElectionChoice itlAWDLMacChoice;
 extern volatile uint32_t itlAWDLMacChoiceVersion;
 extern volatile uint32_t itlAWDLUmiPending, itlAWDLUmiGo;
+extern volatile uint32_t itlAWDLSyncOn;
 extern void itlAWDLUmiTxResult(IOEthernetController *, const uint8_t *peer, bool acked);
 extern unsigned itlAWDLTransmitQueued(IOEthernetController *);
 extern bool itlAWDLServiceTransmit(IOEthernetController *);
@@ -2350,11 +2351,15 @@ iwm_awdl_tx_setup(struct iwm_softc *sc, uint32_t macIdAndColor)
         return queueErr;
 
     awdlMacIdColor = macIdAndColor;
-    const bool wantVht80 = awdlVht80 && awdlMimo2x2 &&
-        (awdlStandaloneBound ||
-         (sc->sc_ic.ic_bss != nullptr &&
-          sc->sc_ic.ic_state >= IEEE80211_S_ASSOC &&
-          sc->sc_ic.ic_bss->ni_chw == IEEE80211_CHAN_WIDTH_80));
+    const bool awdl5GHz = sc->sc_awdl_channel && sc->sc_awdl_channel < IEEE80211_CHAN_MAX &&
+        !IEEE80211_IS_CHAN_2GHZ(&sc->sc_ic.ic_channels[sc->sc_awdl_channel]);
+    const bool wantVht80 = awdlVht80 && awdlMimo2x2 && awdl5GHz &&
+        (awdlMultiActive ? (awdlMultiWidth == 80)
+         : (awdlStandaloneBound ||
+            (sc->sc_ic.ic_bss != nullptr &&
+             sc->sc_ic.ic_state >= IEEE80211_S_ASSOC &&
+             (sc->sc_ic.ic_bss->ni_chw == IEEE80211_CHAN_WIDTH_80 ||
+              sc->sc_ic.ic_bss->ni_chw == IEEE80211_CHAN_WIDTH_160))));
     const bool haveStaType = isset(sc->sc_ucode_api, IWM_UCODE_TLV_API_STA_TYPE);
     bool useVht80 = wantVht80;
     uint32_t status = IWM_ADD_STA_SUCCESS;
@@ -2546,11 +2551,12 @@ iwm_awdl_election_run(struct iwm_softc *sc, uint64_t nowUS)
 {
     if (!awdlElectionEnabled || !itlAWDLSelfKnown || !iwmAwdlHasAddr(sc->sc_awdl_addr))
         return;
-    // Single-channel standalone iwm cannot visit ch 6, so cap advertised/election
-    // selfMetric below real Apple devices (typically 400-540) to follow them as
-    // clock master instead of hijacking Master and stalling Slot 8..15 RX.
+    // Single-channel standalone or dual-PHY iwm cannot visit ch 6, so cap
+    // advertised/election selfMetric below real Apple devices (typically 400-540)
+    // to follow them as clock master instead of hijacking Master and stalling
+    // Slot 8..15 RX.
     static constexpr uint32_t kIwmStandaloneSelfMetricCap = 60U;
-    const uint32_t selfMetricCap = awdlStandaloneBound ? kIwmStandaloneSelfMetricCap : 0U;
+    const uint32_t selfMetricCap = (awdlStandaloneBound || awdlMultiActive) ? kIwmStandaloneSelfMetricCap : 0U;
     const uint32_t effectiveSelfMetric = (selfMetricCap && itlAWDLSelfMetric > selfMetricCap)
         ? selfMetricCap : itlAWDLSelfMetric;
     ItlAWDL::AppleElectionInputs in{};
@@ -4037,8 +4043,19 @@ iwm_awdl_tx_tick(struct iwm_softc *sc, uint8_t channel, const uint8_t *address)
     const bool syncIsMaster = !electFresh || !awdlElectionNow.following;
     const bool umiPending = awdlUmiEnabled && !awdlUmiInFlight &&
         __atomic_load_n(&itlAWDLUmiPending, __ATOMIC_ACQUIRE) != 0;
-    const auto syncDec = awdlSyncSched.decide(now, dataActive, umiPending, syncClock, true, syncIsMaster);
-    if (queuedTotal() < kIwmAwdlTxWindow && syncDec.reason != ItlAWDL::IwmSyncReason::None) {
+    const bool nonSocialChannel = !ItlIwmAWDL::isSocialChannel(channel);
+    const uint16_t activeMaskOverride = (nonSocialChannel && awdlAwSyncEnabled &&
+        awdlAwSyncSched.known() && awdlAwSyncSched.fresh(now))
+        ? ItlAWDL::IwmSyncScheduler::buildPresentSlotMask(
+            awdlAwSyncSched.channels, channel, awdlAwSyncSched.entryOffset())
+        : uint16_t(0);
+    const auto syncDec = awdlSyncSched.decide(now, dataActive, umiPending, syncClock, true,
+                                              syncIsMaster, activeMaskOverride);
+    const bool syncSuppressed = awdlHonorOff && !awdlStandaloneBound &&
+        __atomic_load_n(&itlAWDLSyncOn, __ATOMIC_ACQUIRE) == 0;
+    if (syncSuppressed && syncDec.reason != ItlAWDL::IwmSyncReason::None) {
+        ++awdlOffSyncSkips;
+    } else if (queuedTotal() < kIwmAwdlTxWindow && syncDec.reason != ItlAWDL::IwmSyncReason::None) {
         if (syncDec.isUmi)
             __atomic_store_n(&itlAWDLUmiGo, 1U, __ATOMIC_RELEASE);
         mbuf_t packet = nullptr;
@@ -4104,7 +4121,10 @@ iwm_awdl_tx_tick(struct iwm_softc *sc, uint8_t channel, const uint8_t *address)
     const bool peerDozing = !bulkTx && !recentBigRx && !recentPeerRx &&
         awdlAwSyncSched.presentEntries() <= ItlAWDL::kPeerDozeMaxEntries;
     uint64_t holdUS = 0;
-    const bool held = iwm_aw_sync_wait(now, &holdUS, peerDozing, allowAwayPause);
+    const uint64_t maxAwayWaitUS = (nonSocialChannel && awdlAwSyncSched.presentEntries() > 0)
+        ? ItlAWDL::IwmAwSyncGate::kMultiSlotAwayMaxWaitUS
+        : ItlAWDL::IwmAwSyncGate::kAwayMaxWaitUS;
+    const bool held = iwm_aw_sync_wait(now, &holdUS, peerDozing, allowAwayPause, maxAwayWaitUS);
     iwm_awdl_peer_tx_pause_step(sc, held && awdlAwSyncGate.awayActive);
     if (held || awdlPeerTxPaused)
         return 0;

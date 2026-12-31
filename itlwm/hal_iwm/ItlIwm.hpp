@@ -35,6 +35,7 @@
 #include "ItlAWDLTargets.hpp"
 constexpr int kIwmAwdlPeerStaId = 3;
 #if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
+#include "IwmAWDLPolicy.hpp"
 #include "IwmAWDLRoc.hpp"
 #include <AWDLPeerSchedule.hpp>
 #include <AWDLIwmSyncGate.hpp>
@@ -559,6 +560,12 @@ public:
     bool iwmAwdlUmiActive() const { return !dmaDetaching && awdlUmiEnabled && awdlTxEnabled && !awdlBlocked; }
     // -itlawdlunassoc: WCL.cpp asks whether the standalone listener may run unassociated.
     bool iwmAwdlStandaloneActive() const { return awdlStandaloneEnabled; }
+    // AirportItlwmV2.cpp: only advertise 80 MHz operating class (128) when the active
+    // AWDL TX/PHY path is actually configured for VHT80.
+    bool iwmAwdlVht80Active() const { return !awdlTx.ready || awdlVht80Active; }
+    // AirportItlwmV2.cpp: wake the AWDL task immediately when macOS turns AWDL
+    // back on while dual-PHY is parked in awdl-off.
+    void iwmAwdlWakeFromSync();
 #endif
 
 #if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
@@ -570,6 +577,8 @@ private:
     bool iwm_awdl_active(struct iwm_softc *);
     unsigned iwm_awdl_associated_channel();
     unsigned iwm_awdl_standalone_channel();
+    unsigned iwm_awdl_multi_channel(unsigned associated, uint8_t *wantWidth);
+    bool iwm_awdl_multi_phy_setup(unsigned channel, uint8_t wantWidth);
     unsigned iwm_awdl_station_channel();
     bool iwm_awdl_channel_permitted(unsigned);
     bool iwm_awdl_channel_listen_permitted(unsigned);
@@ -592,7 +601,8 @@ private:
     void iwm_aw_sync_note(const uint8_t *frame, size_t length, unsigned channel, uint64_t nowUS);
     void iwm_aw_sync_pin_peer(const uint8_t *peer, uint64_t nowUS, bool force = false, bool bigData = false);
     bool iwm_aw_sync_wait(uint64_t nowUS, uint64_t *waitUS, bool dozing = true,
-                          bool allowAwayPause = false);
+                          bool allowAwayPause = false,
+                          uint64_t maxAwayWaitUS = ItlAWDL::IwmAwSyncGate::kAwayMaxWaitUS);
     int  iwm_awdl_ensure_peer_sta(struct iwm_softc *sc, const uint8_t *peerAddr);
     int  iwm_awdl_peer_sta_switch(struct iwm_softc *sc);
     int  iwm_awdl_ba_request(struct iwm_softc *sc);
@@ -617,6 +627,37 @@ private:
     bool awdlStandalonePhyDirty = false;
     unsigned awdlStandaloneChannel = 0;
     int awdlStandalonePhyResult = 0;
+    // -itlawdliwmmulti: give the AWDL listener its own PHY context (sc_phyctxt[1])
+    // and binding on an AWDL social channel (149 / 44 / 6) while the station stays
+    // associated on another AP channel (e.g. ch 48), using firmware DYNAMIC_QUOTA
+    // (aligned with hal_iwx -itlawdlcoexmulti).
+    static constexpr int kIwmAwdlMultiPhyId = 1;
+    bool awdlMultiEnabled = false;
+    bool awdlMultiForce20 = false;
+    bool awdlMultiActive = false;
+    uint8_t awdlMultiWidth = 0;
+    int awdlMultiPhyWidth = -1;
+    int awdlPhyBuildingId = -1;
+    int awdlMultiPhyResult = 0;
+    int awdlMultiPhyUncertainGen = -1;
+    int awdlMultiWide80FailedGen = -1;
+    int awdlMultiBindFailedGen = -1;
+    const char *awdlMultiState = "off";
+    uint32_t awdlMultiAdds = 0;
+    uint32_t awdlMultiFallbacks = 0;
+    // Honor macOS setAWDL_SYNC_ENABLED(0): suppress unsolicited sync TX while
+    // associated and park the dual-PHY secondary binding after multiOffGraceUS
+    // so firmware DYNAMIC_QUOTA stops MCC channel switching at idle.
+    bool awdlHonorOff = false;
+    bool awdlMultiOffParked = false;
+    bool awdlMultiLinkSettled = false;
+    unsigned awdlMultiLinkChan = 0;
+    int awdlMultiLinkGen = -1;
+    uint64_t awdlMultiLinkSeenUS = 0;
+    uint64_t awdlMultiOffSinceUS = 0;
+    uint32_t awdlMultiOffRemoves = 0;
+    uint32_t awdlMultiOffWakes = 0;
+    uint32_t awdlOffSyncSkips = 0;
     bool awdlForceMode, awdlDeviceMatch, awdlFirmwareMatch;
     bool awdlRxSampleEnabled;
     bool awdlRocEnabled, awdlRocBlocked, awdlRocPlanEnabled, awdlRocPlanReady;

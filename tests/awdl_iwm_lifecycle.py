@@ -15,6 +15,7 @@ class IwmAwdlLifecycleTests(unittest.TestCase):
         source = (ROOT / "itlwm/hal_iwm/ItlIwm.cpp").read_text()
         methods = []
         for signature in (
+            "bool ItlIwm::iwm_awdl_multi_phy_setup(",
             "bool ItlIwm::iwm_awdl_active(",
             "void ItlIwm::iwm_awdl_fault(",
             "void ItlIwm::iwm_awdl_reset(",
