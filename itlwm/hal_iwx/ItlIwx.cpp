@@ -10776,7 +10776,8 @@ awdlCoexTxTask(void *arg)
         if (awdlCoexBaPeerPauseEnabled && running && awdlCoexGeneration == sc->sc_generation &&
             (awdlPeer.pause.paused || (awdlPeer.bulk.active && awdlCoexScheduleCurrent())))
             nextMS = 1;
-        if (awdlCoexGate && awdlCoexGateSinceUS && running && awdlCoexGeneration == sc->sc_generation)
+        if (awdlCoexGate && awdlCoexGateSinceUS && awdlCoexGateLimitUS &&
+            itlAWDLTransmitQueued(that->getController()) > 0 && running && awdlCoexGeneration == sc->sc_generation)
             nextMS = 1;  // Holding for the phone: look again as soon as it may be back.
         if (awdlCoexRtGate && running && awdlCoexGeneration == sc->sc_generation && awdlCoexData &&
             awdlCoexLlwTrafficActive(timerNowUS))
@@ -10983,8 +10984,10 @@ awdlCoexDataPump(struct iwx_softc *sc, unsigned budget)
     const bool schedPeerOwnSlot = awdlPeerSlotsUsable > 1 &&
         ItlAWDL::addedSlotFor(awdlPeers + 1, awdlPeerSlotsUsable - 1, awdlCoexSchedPeer);
     bool gateClosed = false;
+    const bool gateHasQueued = itlAWDLTransmitQueued(getController()) > 0;
     const bool rtGateActive = awdlCoexRtGate && awdlCoexLlwTrafficActive(awdlUptimeUS());
-    if (awdlCoexGate && !aggregate && !away && !schedPeerOwnSlot && !rtGateActive && awdlCoexScheduleCurrent()) {
+    if (gateHasQueued && awdlCoexGate && !aggregate && !away && !schedPeerOwnSlot && !rtGateActive &&
+        awdlCoexScheduleCurrent()) {
         const uint64_t gateNowUS = awdlUptimeUS();
         const bool quiet = awdlCoexPeerSchedule.presentEntries() <= ItlAWDL::kPeerDozeMaxEntries &&
             (!awdlCoexSchedPeerRxUS || gateNowUS - awdlCoexSchedPeerRxUS > kAwdlGateAwakeUS);
@@ -10995,6 +10998,7 @@ awdlCoexDataPump(struct iwx_softc *sc, unsigned budget)
         if (gate == ItlAWDL::PeerSchedule::SendGate::Open) {
             awdlCoexGateSinceUS = 0;
             awdlCoexGateKind = 0;
+            awdlCoexGateLimitUS = 0;
         } else {
             const uint8_t kind = uint8_t(gate);
             if (!awdlCoexGateSinceUS || kind != awdlCoexGateKind) {
@@ -11019,10 +11023,18 @@ awdlCoexDataPump(struct iwx_softc *sc, unsigned budget)
             }
         }
     } else if (!away) {   // a visit leaves the gate's state for home as it was
-        if (rtGateActive && awdlCoexGate && !aggregate && !schedPeerOwnSlot && awdlCoexScheduleCurrent())
+        if (gateHasQueued && rtGateActive && awdlCoexGate && !aggregate && !schedPeerOwnSlot &&
+            awdlCoexScheduleCurrent())
             ++awdlCoexRtGateBypass;
-        awdlCoexGateSinceUS = 0;
-        awdlCoexGateKind = 0;
+        // Idle with the gate otherwise applicable: end an active hold, but keep a forced-open marker (limit 0, since
+        // set) so frames that come later in the same away run aren't held again, as before.
+        const bool idleOnly = !gateHasQueued && awdlCoexGate && !aggregate && !schedPeerOwnSlot && !rtGateActive &&
+            awdlCoexScheduleCurrent();
+        if (!idleOnly || awdlCoexGateLimitUS) {
+            awdlCoexGateSinceUS = 0;
+            awdlCoexGateKind = 0;
+            awdlCoexGateLimitUS = 0;
+        }
     }
     if (!awdlCoexGate && awdlCoexAwHold && !aggregate && !away && !schedPeerOwnSlot && awdlCoexScheduleCurrent()) {
         const uint64_t holdNowUS = awdlUptimeUS();
@@ -11412,6 +11424,13 @@ awdlCoexDataPump(struct iwx_softc *sc, unsigned budget)
             ++awdlCoexRtGateVo;
         ++awdlCoexDataTx;
         awdlCoexLastDataUS = awdlUptimeUS();
+    }
+    // If the loop drained everything queued (for example frames for another peer or multicast), nothing is held for
+    // the schedule peer; end the active hold (a forced-open marker stays) so the timer and airtime sample see no hold.
+    if (!away && awdlCoexGateSinceUS && awdlCoexGateLimitUS && !itlAWDLTransmitQueued(getController())) {
+        awdlCoexGateSinceUS = 0;
+        awdlCoexGateKind = 0;
+        awdlCoexGateLimitUS = 0;
     }
     // Hands macOS back its finished packets, so awdl0's ring keeps moving.
     (void)itlAWDLServiceTransmit(getController());
