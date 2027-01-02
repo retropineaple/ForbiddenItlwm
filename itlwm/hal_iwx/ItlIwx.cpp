@@ -15509,7 +15509,8 @@ iwx_rx_tx_ba_notif(struct iwx_softc *sc, struct iwx_rx_packet *pkt, struct iwx_r
             peerReclaimed = notifSlot;
         if (notifFlow && ring->queued < queuedBefore && ring->queued < int((awdlFlowCap(*notifFlow) + 1) / 2))
             flowReclaimed = true;
-        iwx_clear_oactive(sc, ring);
+        if (!awdlBaQueue && !coexQueue)
+            iwx_clear_oactive(sc, ring);
         awdlAfterCompletion(sc);
     }
 
@@ -15879,7 +15880,8 @@ iwx_rx_tx_cmd(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
         iwx_rx_tx_cmd_single(sc, pkt, txd);
         DPRINTFN(3, ("%s tid=%d ssn=%d idx=%d\n", __FUNCTION__, tid, ssn, idx));
         iwx_ampdu_txq_advance(sc, ring, idx);
-        iwx_clear_oactive(sc, ring);
+        if (!coexQueue && !monBaQueue && !monQueue && !peerAggQueue)
+            iwx_clear_oactive(sc, ring);
         awdlAfterCompletion(sc);
     }
 }
@@ -18265,11 +18267,13 @@ iwx_tx(struct iwx_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac, int mo
     IWX_WRITE(sc, IWX_HBUS_TARG_WRPTR, ring->qid << 16 | ring->cur);
     
     /* Mark TX ring as full if we reach a certain threshold. */
+    // AWDL rings (monitorQueue >= 0) have their own depth caps and must not stall the station's if_snd.
     if (++ring->queued > ring->hi_mark) {
 //        XYLog("%s sc->qfullmsk is FULL qid=%d ring->cur=%d ring->queued=%d\n", __FUNCTION__, ring->qid, ring->cur, ring->queued);
-        sc->qfullmsk.set(ring->qid);
-        if (monitorQueue < 0)
+        if (monitorQueue < 0) {
+            sc->qfullmsk.set(ring->qid);
             ++stationTx.queueFull;
+        }
     }
     
 #ifdef AIRPORT_WCL
